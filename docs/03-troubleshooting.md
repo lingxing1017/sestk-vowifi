@@ -64,21 +64,32 @@ DNS 解析成功 (1 条): 198.18.0.102
 ❌ 运营商短信发送失败回报 (RP-ERROR, RP-MR=1, cause=28)
 ```
 
-`202` 说明 **SIP/IMS 层全部正常**（应用封装、SMSC 路由、RP-DATA 都对）；
-`cause=28` 是运营商业务系统在说"**不认识这个发件用户**"。排查顺序：
+`202` 说明 **SIP/IMS 层全部正常**（应用封装、SMSC 路由、RP-DATA 都对）。
 
-1. **先测收件**：从另一台手机给这个号码发一条短信。
-   应用在后台监听 SIP MESSAGE——能收到 = 号码有短信业务，问题只在发送方向
+**cause=28 的规范定义（TS 24.011 §9.4.10 原文核对）**：
+"Unidentified subscriber — the subscriber is not registered in the PLMN (i.e. IMSI not known)"
+（注意与 cause=30 "Unknown subscriber"=HLR 查无此用户 相区分）。
+运营商把哪条内部检查失败映射成 28 不公开，但结合"来电可通（HLR 有 IMS 锚点）"，
+矛头指向**短信业务开通/计费策略**，不是应用。排查顺序：
+
+1. **先用手机系统短信发一条**（不经过本应用）：
+   - 系统短信也发不出 = 与本应用完全无关，纯账号/产品问题，直接走第 3 步
+   - 系统短信发得出、应用发不出 → 再回来查应用配置（SMSC/APN）
 2. **换目的地**：发一条给英国本地号码。
-   本地通、+86 不通 = 国际短信被套餐/风控拦（英区 PAYG 常见）
+   本地通、+86 不通 = 国际短信被套餐/风控拦（英区 PAYG 常见：VOXI 本地短信无限，
+   国际短信要余额/附加包，无余额时 SMSC 直接拒）
 3. **查 eSIM 产品本身**：
-   - VOXI / Vodafone 官方 eSIM：短信是套餐一部分，去 My Vodafone 确认套餐在有效期
+   - VOXI / Vodafone 官方 eSIM：短信是套餐一部分，去 My Vodafone 确认套餐在有效期、有无余额
    - **旅游数据 eSIM（挂 23415 网的第三方产品）**：多为 data-only，
      IMS 能注册、号码能下发，但 **SMS/语音在 HLR 层未开通** → cause=28 是常态，
      这不是应用问题，无解，只能换产品
-4. EF_MSISDN 为空 + IMS 能拿到 TEL URI 是正常组合（号码存 HLR，不存卡）
+4. **测收件**：从另一台手机给这个号码发一条短信。
+   应用在后台监听 SIP MESSAGE——能收到 = 号码有 MT 短信业务
+5. EF_MSISDN 为空 + IMS 能拿到 TEL URI 是正常组合（号码存 HLR，不存卡）
 
-语音通话同理：先拨一通试试，data-only 产品同样会在呼叫建立阶段被拒。
+语音通话同理：data-only 产品同样会在呼叫建立阶段被拒。
+（实测见 [05-field-records.md](05-field-records.md)：本组合来电语音已通，
+说明语音业务开通——短信单独被拒更指向第 2/3 条原因。）
 
 ## 症状 5：INVALID_KE_PAYLOAD (17) 重试后成功
 

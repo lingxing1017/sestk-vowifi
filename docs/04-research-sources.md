@@ -56,3 +56,23 @@
 
 > 检索技巧：这些资料 Google 直接搜标题大概率搜不到，用 `site:` 限定 + 标题关键词；
 > linux.do 帖子需登录且对无头访问返回 403，用真浏览器看。
+
+## 规范一手出处（日志代号核对用）
+
+- **TS 24.011**（RP 层，短信 cause 码表 §9.4.10）：
+  https://www.3gpp.org/ftp/Specs/archive/24_series/24.011/
+- **TS 31.102**（USIM 应用，AUTHENTICATE §7.1.2 / 状态字 §7.3，'DB' 成功标签）：
+  https://www.3gpp.org/ftp/Specs/archive/31_series/31.102/
+- **RFC 4187** EAP-AKA（type 23、subtype 表 §11）：https://www.rfc-editor.org/rfc/rfc4187
+- **RFC 5448** EAP-AKA'（type 50）：https://www.rfc-editor.org/rfc/rfc5448
+- **RFC 7296** IKEv2（INVALID_KE_PAYLOAD、SA 套件）：https://www.rfc-editor.org/rfc/rfc7296
+- **RFC 3947** NAT-T（Notify 16388/16389、UDP 4500）：https://www.rfc-editor.org/rfc/rfc3947
+- **RFC 7383** IKE 分片（Notify 16430）：https://www.rfc-editor.org/rfc/rfc7383
+- **RFC 3310** AKAv1-MD5（IMS Digest）：https://www.rfc-editor.org/rfc/rfc3310
+- **RFC 3329** Security Agreement（sec-agree）：https://www.rfc-editor.org/rfc/rfc3329
+- **RFC 4867** AMR（octet-align 等）：https://www.rfc-editor.org/rfc/rfc4867
+- TS 23.003（ePDG FQDN / NAI 构造）：https://www.3gpp.org/ftp/Specs/archive/23_series/23.003/
+- TS 33.203（IMS IPsec，spi-c/spi-s/port-c/port-s）：https://www.3gpp.org/ftp/Specs/archive/33_series/33.203/
+
+> 3GPP FTP 的 zip 里是 .docx，macOS `textutil -convert txt` 一键转文本再 grep，
+> 核对 cause 码/状态字最快。本项目速查表（06）的每一条都按此法核过原文。

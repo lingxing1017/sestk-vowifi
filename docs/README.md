@@ -12,6 +12,7 @@
 | [03-troubleshooting.md](03-troubleshooting.md) | 建链阶段故障排查：**fake-ip 代理劫持 ePDG**（高频坑）、UDP 500/4500、运营商前提 |
 | [04-research-sources.md](04-research-sources.md) | 资料源目录：全网稀缺资料的原始出处与链接 |
 | [05-field-records.md](05-field-records.md) | 实测记录：设备/卡/运营商组合的真实结果 |
+| [06-log-glossary.md](06-log-glossary.md) | 日志代号速查表：每个状态码/标签/字段的规范出处与含义（对照 TS/RFC 原文核对） |
 
 ## 一句话路径
 
