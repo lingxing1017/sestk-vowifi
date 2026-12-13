@@ -14,6 +14,12 @@
 | [05-field-records.md](05-field-records.md) | 实测记录：设备/卡/运营商组合的真实结果 |
 | [06-log-glossary.md](06-log-glossary.md) | 日志代号速查表：每个状态码/标签/字段的规范出处与含义（对照 TS/RFC 原文核对） |
 
+## 验证状态（2026-12-13 实收官）
+
+**OPPO PME110（ColorOS/Android 17）+ eSTK.me + Vodafone UK(VOXI)**：
+ePDG 隧道 / EAP-AKA / IMS 注册 / 收发短信 / 接听与主叫电话 **六项全通**，
+详见 [05-field-records.md](05-field-records.md) 记录 001–006。
+
 ## 一句话路径
 
 ```
