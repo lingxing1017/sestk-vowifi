@@ -82,6 +82,6 @@
 - VOXI 官方费率页：https://www.voxi.co.uk/charges
 - **Charges Basic Info v1.19 PDF**（本项目归档副本 [assets/VOXI-Charges-Basic-Info-v1.19.pdf](assets/VOXI-Charges-Basic-Info-v1.19.pdf)）：
   https://assets.ctfassets.net/49k3mgcbymb9/69rWHCyJTUFCxjbXuiOwBW/d1d35b1f8c53b75ff56486714591f887/VOXI-v5_1.19_Charges_Basic_Info_2.pdf
-- 提取技巧：VOXI 网页有 Akamai 反爬（curl 403），费率表用真浏览器开
-  https://www.voxi.co.uk/charges 点 International 页签后 DOM 里有干净的 HTML `<table>`；
-  PDF 表格 pdftotext 会打乱列序，用 `pdftotext -bbox` 拿词坐标或直接读网页表格
+- 浏览器核验路径：在官方费率页展开 **International → International call, text and data charges** 查国际语音与短信；展开 **International call charge zones** 查目的地区号；在 **Roaming call and text charges** 查当地蜂窝漫游。
+- [07-voxi-billing.md](07-voxi-billing.md) 归档了 2026-12-13 的 Chrome 表格截图；截图只包含公开报价，不是账户扣费记录。
+- PDF 的合并单元格容易让纯文本提取错列。用官网展开后的表格交叉核对 `Calling from UK → Zone 1` 等行列，不按提取文本的视觉顺序猜价。

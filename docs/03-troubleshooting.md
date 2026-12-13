@@ -64,34 +64,15 @@ DNS 解析成功 (1 条): 198.18.0.102
 ❌ 运营商短信发送失败回报 (RP-ERROR, RP-MR=1, cause=28)
 ```
 
-`202` 说明 **SIP/IMS 层全部正常**（应用封装、SMSC 路由、RP-DATA 都对）。
+`202 Accepted` 是 SIP 层接受了请求，不保证短信中继接受或收件人收到。`RP-ERROR` 才是这次提交失败的直接证据；`RP-ACK` 也不是收件人送达回执。
 
-**cause=28 的规范定义（TS 24.011 §9.4.10 原文核对）**：
-"Unidentified subscriber — the subscriber is not registered in the PLMN (i.e. IMSI not known)"
-（注意与 cause=30 "Unknown subscriber"=HLR 查无此用户 相区分）。
-运营商把哪条内部检查失败映射成 28 不公开，但结合"来电可通（HLR 有 IMS 锚点）"，
-矛头指向**短信业务开通/计费策略**，不是应用。排查顺序：
+按 TS 24.011，**cause 28 = `Unidentified subscriber`**（订户未在 PLMN 注册、IMSI 未被识别）；与 cause 30 `Unknown subscriber` 有别。标准没有把 28 定义成余额不足，也不能据此排除客户端配置问题。
 
-1. **先用手机系统短信发一条**（不经过本应用）：
-   - 系统短信也发不出 = 与本应用完全无关，纯账号/产品问题，直接走第 3 步
-   - 系统短信发得出、应用发不出 → 再回来查应用配置（SMSC/APN）
-2. **换目的地**：发一条给英国本地号码。
-   本地通、+86 不通 = 国际短信被套餐/风控拦（英区 PAYG 常见：VOXI 本地短信无限，
-   国际短信要余额/附加包，无余额时 SMSC 直接拒）
-3. **查 eSIM 产品本身**：
-   - VOXI / Vodafone 官方 eSIM：短信是套餐一部分，去 My Vodafone 确认套餐在有效期、有无余额
-   - **旅游数据 eSIM（挂 23415 网的第三方产品）**：多为 data-only，
-     IMS 能注册、号码能下发，但 **SMS/语音在 HLR 层未开通** → cause=28 是常态，
-     这不是应用问题，无解，只能换产品
-4. **测收件**：从另一台手机给这个号码发一条短信。
-   应用在后台监听 SIP MESSAGE——能收到 = 号码有 MT 短信业务
-5. EF_MSISDN 为空 + IMS 能拿到 TEL URI 是正常组合（号码存 HLR，不存卡）
+1. **看套餐和余额**：用 VOXI 的 `Payments & credit` 核对套餐状态、可用 credit 和目的地费率。先确认充值到账，再重试；不要因通用支付报错立即重复付款。
+2. **做对照测试**：在可使用相同线路的条件下，用系统短信（确认走 SMS 而非 RCS）测试同一目的地，再分别测试英国本地号码和 `+86`。仅国际方向失败时，优先查目的地限制、资费和短信中心配置。
+3. **分清收与发**：能收到 MT 短信不代表可发送 MO 短信；来电可通也不证明短信已开通。
 
-语音通话同理：data-only 产品同样会在呼叫建立阶段被拒。
-（实测闭环见 [05-field-records.md](05-field-records.md) 记录 004：本组合来电语音已通
-（被叫不付费所以不受 credit 影响）；短信被拒根因坐实为 **VOXI 账户 credit £0**——
-VOXI 的国际短信/国际电话/付费号码/欧区外漫游全部走 plan 外 credit 计费，零余额
-即被 SMSC 以 cause=28 拒绝。解法：账户里 Add credit 后重发。）
+本例在 £0 时发送失败，充值到账后得到 `RP-ACK`，但成功那条也用了不同的 SMSC；这是实测关联，不是 VOXI 对 cause 28 的公开计费映射。见[实测记录 004](05-field-records.md)和[官网费率与对账](07-voxi-billing.md)。
 
 ## 症状 5：INVALID_KE_PAYLOAD (17) 重试后成功
 

@@ -72,8 +72,7 @@
 
 ### MO 短信：提交成功但被网侧拒
 - SIP MESSAGE 得 `202 Accepted`，随后运营商回 **RP-ERROR cause=28（Unidentified subscriber）**
-- 定性：应用侧 SMS over IMS 链路（RP-DATA/SMSC/202/RP-ACK 监听）全部工作正常，
-  拒绝发生在**运营商业务层**——见 [03-troubleshooting.md](03-troubleshooting.md) 症状 4
+- `202` 与 `RP-ERROR` 分属 SIP 和短信中继两层；日志确认提交随后失败，未定位内部拒绝原因。见[排障症状 4](03-troubleshooting.md)。
 
 ## 记录 003（2026-12-13）：来电语音全通、MO 短信仍被拒
 
@@ -90,55 +89,28 @@
 
 ### MO 短信：仍 cause=28
 - 两次提交（RP-MR=1/2）均 `202 Accepted` → `RP-ERROR cause=28`
-- **来电可通证明号码在 HLR 有语音开通**——cause 28 更聚焦于短信业务本身：
-  最可能是**国际短信未包含在套餐 / PAYG 无余额**，或 SMS teleservice 未开通
-  （VOXI 系套餐通常「英国本地短信无限」，国际短信要余额/附加包）
+- 已能接听来电，但这不代表已开通国际发短信。后续对照了余额和实际使用的短信中心（见记录 004）。
 
 ### 发现的上游小毛病（仅日志层面）
 - 通话中 RTP/RTCP 包（发往媒体端口 43868/43869）被通用 UDP 监听当成
   "运营商主动请求" 打成乱码日志——纯日志污染，不影响功能；
   属上游 OpenVoWiFi 的日志过滤缺失，修复思路：媒体端口流量不进 SIP 日志通道
 
-## 记录 004（2026-12-13）：cause=28 根因坐实——VOXI credit £0
+## 记录 004（2026-12-13）：VOXI 显示 £0，充值到账后短信提交成功
 
-用户登录 VOXI 账户核查（截图 OCR）：
-
-- 套餐：VOXI mobile（Vodafone UK 子品牌）
-- **Payments & credit：credit £0**。页面原文："Your credit for things outside your normal plan,
-  e.g. premium numbers, international calls and roaming outside of our Europe Zone"
-- Content controls：Adult content blocked（默认内容过滤，与短信失败无关）
-
-### 结论链
-
-```
-VOXI 套餐只含英国本地短信
-→ 国际短信(+86)属"normal plan 之外"，须从 credit 扣费
-→ credit £0
-→ SMSC 在 MO-SMS 提交阶段直接拒绝 → RP-ERROR cause=28
-```
-
-与"来电可通"完全自洽：**被叫来电路由不走付费方向**，不需要 credit；
-MO 国际短信是付费动作，零余额即拒。
-
-### 已验证闭环（2026-12-13 19:5x 充值 £5 后）
-
-- **充值流程**：VOXI 页面 Add credit £5（Mastercard），中途出过一次
-  VOXI 通用报错页 "Top up error / may have been successful"，实际支付成功——
-  回 Payments 页余额已变，到账短信随即送达
-- **MT 短信（收）** ✅：Vodafone 到账通知完整走通
-  `MESSAGE → RP-ACK 上行 → 202`，含发件人/时间/SMSC 解析
-- **MO 国际短信（发 → +86）** ✅：充值前同会话内首条仍 cause=28
-  （余额未到账），到账短信送达后第二条即 `202 → RP-ACK`（送达回执）
-- **细节**：成功那条的 SMSC 用了 `+447785011213`——应用从**收到的短信里学到的**，
-  与 EF_SMSP 里的 `+447785016005` 不同；SMSC 会话内自动切换
+- 用户在 VOXI 的 `Payments & credit` 页面查到可用 credit 为 **£0**；`Content controls` 是网页内容过滤，不是短信开关。
+- **充值**：付款页面曾显示 `Top up error` 并提示本次付款可能已成功。之后余额更新，Vodafone 到账短信显示 **£5.00**。遇到这类通用错误，先查支付状态与余额，再决定是否重试。
+- **MT 短信（收）** ✅：收到到账通知，日志为 `MESSAGE → RP-ACK 上行 → SIP 202`。
+- **MO 国际短信（发 → +86）** ✅：到账通知前收到 `RP-ERROR cause=28`；到账通知后重试收到 `SIP 202 → RP-ACK`，确认短信中继接受。
+- 成功那条短信使用从下行通知中取得的 SMSC，与最初从 `EF_SMSP` 读取的不同。余额和 SMSC 两个变量都变了，不能把这次成功归因于唯一变量，也不能把 cause 28 当成余额错误码。
 
 ## 记录 005（2026-12-13）：P-CSCF 传输层漂移与主叫 403
 
-同环境，充值后的一次完整上线。
+同一环境的一次完整上线，日志包含充值通知前后的事件。
 
 ### P-CSCF 传输层会漂移（应用已有回退，记录备查）
 - 上一次会话：SIP over **TCP** 5060 直接通
-- 本次会话：同一 P-CSCF 的 TCP 5060 **REGISTER 无响应** → 应用自动回退
+- 本次会话：新分配的 P-CSCF 在 TCP 5060 上 **REGISTER 无响应** → 应用自动回退
   **UDP 5060** → 401 → 内层 IPsec SA（UDP 变体）→ 200 OK
 - 结论：同一运营商的不同 P-CSCF 分配，传输层支持不一样；**TCP 失败先试 UDP**
   是必备回退，上游已实现
@@ -147,13 +119,8 @@ MO 国际短信是付费动作，零余额即拒。
 ### MO 主叫国际电话 → 403 Forbidden "Credit limit reached"
 - 流程：INVITE → 100 → **183+100rel/PRACK（早期媒体 RTP 放音中）** → 200(PRACK) →
   **403 Forbidden**，`Warning: 399 anonymous.invalid "Credit limit reached"`
-- 早期媒体收了 530 包（≈10s）：**很可能放的就是"余额不足"的语音通告**——
-  VOXI PAYG 对国际主叫做预检，余额须覆盖该目的地费率门槛
-- 当时余额恰好 £5.00（短信已扣 30p 左右）；中国方向费率门槛更高
-- 结论：**非应用问题**；要么继续充值抬高门槛，要么先拨英国号码
-  （套餐内免费）验证 MO 语音路径
-- 编码侧：本次协商 **AMR-WB 16kHz (HD), PT=97, octetAlign=true**（来话是 AMR-NB，
-  出话 SDP 更高清——两端能力协商都工作）
+- `200 OK` 是对 **PRACK** 的回应，不是对 **INVITE** 的接通回应。AMR-WB 16 kHz RTP 是这次未接通尝试的早期媒体；未核实语音内容。
+- 运营商在 Warning 文本中明确提示 credit 限制。没有这次呼叫的逐笔扣费记录或所需余额门槛；先查可用余额与套餐，不从日志推算需要充多少钱。
 
 ### 其他确认项
 - ePDG IKEv2 **DPD 心跳**自动应答 ✅
@@ -162,22 +129,22 @@ MO 国际短信是付费动作，零余额即拒。
 
 ## 记录 006（2026-12-13 20:0x）：✅ 业务面 100% 闭环（收官）
 
-继续充值后主叫 +86 **接通**；结合此前结果，四个方向全部验证完毕：
+充值到账后，用户确认短信发送、呼出和接听均成功；结合此前的来信日志，本次组合的四个业务方向都验证了。
 
 | 业务方向 | 状态 | 凭证 |
 |---|---|---|
 | ePDG 隧道 + EAP-AKA（卡内硬件鉴权） | ✅ | IKE_AUTH 完成、AT_MAC 校验通过 |
 | IMS 注册（AKAv1-MD5 + 内层 ipsec-3gpp） | ✅ | REGISTER 200 OK（TCP 与 UDP 两种传输层都过） |
 | 收短信（MT over IMS） | ✅ | Vodafone 到账短信 + RP-ACK 上行 |
-| 发短信（MO → 国际 +86） | ✅ | 202 → RP-ACK 送达回执（充值后） |
+| 发短信（MO → 国际 +86） | ✅ | 充值后 `SIP 202 → RP-ACK`，短信中继接受 |
 | 接听来电 | ✅ | INVITE → 200 → ACK → RTP（AMR-NB） |
-| 主叫拨出（→ 国际 +86） | ✅ | 183/PRACK → 200 → RTP（AMR-WB 高清） |
+| 主叫拨出（→ 国际 +86） | ✅ | 用户确认充值后已接通；记录 005 的 `183/PRACK` 是此前未接通的尝试 |
 
 ### 整条技术路线的最终结论
 
 **自签 APK（不依赖任何厂商签名）+ eSTK.me 卡 STK 菜单自写 ARA-M + 安卓 OMAPI
 + 纯用户态 IKEv2/ESP + IMS**——免 root、免读卡器、免平台密钥，
-VoLTE 级短信/语音全业务可用。全程唯一的"非技术"环节是运营商计费（credit 门槛）。
+本次实测组合上收发短信、接打电话可用。是否收费另查运营商用量明细。
 
 ### 整个验证过程的踩坑清单（后来者照抄路径）
 
@@ -186,16 +153,10 @@ VoLTE 级短信/语音全业务可用。全程唯一的"非技术"环节是运�
 3. 飞行模式刷一次安卓 OMAPI 规则缓存
 4. 上线前关 TUN 代理或给 `+.3gppnetwork.org` 配直连（fake-ip 坑）
 5. 诊断页跑一遍全绿再上线
-6. 国际业务（短信/电话）先确认账户 credit 余额，零余额会被 SMSC/预检以 cause=28 / 403 拒
+6. 国际短信和电话测试前，先核对套餐、目的地标价和可用 credit，避免拿错误码猜扣费。
 
-### 计费实测（VOXI Charges Guide v1.19 核对）
+### 计费观察与官网交叉核验
 
-- **发国际短信（+86，属 ROW Zone 1-4）= 24p/条**——£5.00 → £4.76 的差额精确吻合
-- 被拒的提交（cause=28 那几条）**不计费**
-- **接听来电：免费**（ePDG 附着=网络视用户在英国本土，收电话不产生费用；未接更不涉及）
-- **主叫未接通：不计费**（计费从对方应答开始；彩铃/早期媒体/403 均免费）
-- 主叫已接通（→中国，Zone 1）：接通后余额未变动（24p 差额全部来自短信）——
-  与费率表 "Calling from UK → Inclusive allowance" 一致，**Zone 1 通话走套餐分钟数**；
-  待观察项：语音 CDR 有延迟入账可能，数小时后余额仍为 £4.76 即坐实
-- 官方费率表 PDF（Charges Basic Info v1.19）：
-  https://assets.ctfassets.net/49k3mgcbymb9/69rWHCyJTUFCxjbXuiOwBW/d1d35b1f8c53b75ff56486714591f887/VOXI-v5_1.19_Charges_Basic_Info_2.pdf
+- 充值通知显示 **£5.00**；发出一条 `+86` 短信并获得 `RP-ACK` 后，查看余额为 **£4.76**。差额 **24p** 与官网 `Texting from UK → ROW 1–4` 价格一致，但不是逐笔账单。
+- 实际点击官网表格确认：**`Calling from UK → Zone 1` 为 1p/分钟**，并非 `Inclusive allowance`。单凭余额快照，看不出那通电话是否已扣款；海外接听也不能从 UK ePDG 推断为免费。
+- 公开截图、完整标价和查询路径见 [07-voxi-billing.md](07-voxi-billing.md)。
