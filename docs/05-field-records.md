@@ -74,3 +74,27 @@
 - SIP MESSAGE 得 `202 Accepted`，随后运营商回 **RP-ERROR cause=28（Unidentified subscriber）**
 - 定性：应用侧 SMS over IMS 链路（RP-DATA/SMSC/202/RP-ACK 监听）全部工作正常，
   拒绝发生在**运营商业务层**——见 [03-troubleshooting.md](03-troubleshooting.md) 症状 4
+
+## 记录 003（2026-12-13）：来电语音全通、MO 短信仍被拒
+
+同 002 环境。
+
+### 来电语音 ✅（完整通话流程实测）
+- 运营商主动 `INVITE`（主叫 +86 CN Mobile），SDP 协商 **AMR-NB 8kHz, PT=96, octet-align=false**
+- 回 200 OK → 收到 ACK → **通话建立**
+- RTP 媒体双向流动：收包 114、丢包补帧(PLC) 61、乱序重排 0
+- 挂断：发 BYE → RTP 引擎正常停止
+- **结论：eSTK.me + 本应用可接听真实国际来电**，AMR-NB 编解码、JitterBuffer/PLC 全部工作
+- 观察项：PLC 61/收包 114，链路丢包率偏高（跨 Wi-Fi→UK ePDG→CN 落地），
+  通话可用但音质受影响；换更稳的出口会改善
+
+### MO 短信：仍 cause=28
+- 两次提交（RP-MR=1/2）均 `202 Accepted` → `RP-ERROR cause=28`
+- **来电可通证明号码在 HLR 有语音开通**——cause 28 更聚焦于短信业务本身：
+  最可能是**国际短信未包含在套餐 / PAYG 无余额**，或 SMS teleservice 未开通
+  （VOXI 系套餐通常「英国本地短信无限」，国际短信要余额/附加包）
+
+### 发现的上游小毛病（仅日志层面）
+- 通话中 RTP/RTCP 包（发往媒体端口 43868/43869）被通用 UDP 监听当成
+  "运营商主动请求" 打成乱码日志——纯日志污染，不影响功能；
+  属上游 OpenVoWiFi 的日志过滤缺失，修复思路：媒体端口流量不进 SIP 日志通道
