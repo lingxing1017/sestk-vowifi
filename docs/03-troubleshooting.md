@@ -1,0 +1,58 @@
+# 建链排障：从 DNS 到 IKE
+
+OMAPI 全绿之后的故障都在网络侧。按日志症状对号入座。
+
+## 症状 1：DNS 解析出 198.18.x.x（fake-ip），IKE 超时 ⭐ 高频坑
+
+```
+DNS 解析成功 (1 条): 198.18.0.102
+本地出口地址      : 198.18.0.1:55331
+[Step 1] IKE_SA_INIT → 198.18.0.102:500 … 超时无响应
+```
+
+**根因**：`198.18.0.0/15` 是保留基准测试网段，被 Clash/mihomo 系代理的 **fake-ip 模式**征用。
+手机开着 TUN 模式代理时：
+
+1. ePDG 域名被代理 DNS 劫持成 fake-ip（`198.18.0.102`）
+2. 应用的 UDP socket 绑到了 TUN 网卡（本地出口 `198.18.0.1`）
+3. IKE 包进了代理隧道——要么被节点丢弃（UDP 500 转发受限），要么出口被运营商 ePDG 拒
+4. **包从头到尾没到过真实 ePDG**
+
+**解法**（任选其一，推荐 2）：
+
+1. **临时**：关掉手机上的 TUN/VPN 代理再点「上线 VoWiFi」
+2. **共存（推荐）**：代理配置里给 3GPP 域名放行直连——
+   - mihomo/Clash：`fake-ip-filter` 加 `+.3gppnetwork.org`
+   - 规则加：`DOMAIN-SUFFIX,3gppnetwork.org,DIRECT`
+   - 注意 ePDG 域名形如 `epdg.epc.mnc<MNC>.mcc<MCC>.pub.3gppnetwork.org`，一律直连
+3. 校验：重跑上线日志，`DNS 解析` 应返回运营商真实 IP（如 Vodafone UK 的公网地址），
+   `本地出口地址` 应是你 Wi-Fi 网段的内网 IP
+
+真机案例见 [05-field-records.md](05-field-records.md)。
+
+## 症状 2：DNS 正常但 IKE_SA_INIT 仍超时
+
+- **当前 Wi-Fi 屏蔽 UDP 500**：酒店/公司网常见。换网络（手机热点）验证
+- 运营商 ePDG 屏蔽来源地区：少见；Vodafone UK 的 ePDG 全球可达（专为漫游设计）
+- NAT-T 阶段才失败：UDP 4500 被挡，同样换网验证
+
+## 症状 3：IKE 通了、EAP 阶段失败
+
+- 检查日志 EAP-AKA 部分是否报 AT_MAC 校验问题——已知上游 v2.3.0 对服务端校验不完整
+  （见上游 issue #1，安全与稳定性问题清单）
+- 确认运营商侧已开通 VoWiFi（Vodafone UK/VOXI 默认可用）
+
+## 运营商前提
+
+- 账号须开通 VoWiFi/Wi-Fi Calling（多数海外运营商默认开）
+- eSIM Profile 须含可用 USIM 密钥（EAP-AKA 在卡内完成）
+- `EF_MSISDN` 为空不影响注册（号码在 IMS 鉴权中带出）
+
+## 网络要求清单
+
+| 项 | 要求 |
+|---|---|
+| DNS | 真实解析（避开 fake-ip） |
+| UDP 500 | 出网放行（IKE_SA_INIT） |
+| UDP 4500 | 出网放行（NAT-T/ESP-in-UDP） |
+| 代理 | ePDG 流量直连，勿走 TUN 隧道 |

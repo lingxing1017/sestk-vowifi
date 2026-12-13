@@ -1,0 +1,20 @@
+# SESTK 知识库
+
+社区里关于「可移动 eSIM + OMAPI + 免 root VoWiFi」的资料极其分散，很多坑只有踩过的人知道。
+本目录把调研过程、实测记录、踩坑结论沉淀在这里，按主题归档，方便后来者检索避坑。
+
+## 目录
+
+| 文档 | 内容 |
+|---|---|
+| [01-estkme-ara-m.md](01-estkme-ara-m.md) | ARA-M 是什么、各卡厂商生态对比、**eSTK.me 卡写 ARA-M 全流程**（实测） |
+| [02-omapi-diagnostics.md](02-omapi-diagnostics.md) | 应用内诊断输出逐字段解读：怎么判断卡/手机/签名哪一环出的问题 |
+| [03-troubleshooting.md](03-troubleshooting.md) | 建链阶段故障排查：**fake-ip 代理劫持 ePDG**（高频坑）、UDP 500/4500、运营商前提 |
+| [04-research-sources.md](04-research-sources.md) | 资料源目录：全网稀缺资料的原始出处与链接 |
+| [05-field-records.md](05-field-records.md) | 实测记录：设备/卡/运营商组合的真实结果 |
+
+## 一句话路径
+
+```
+手机支持 OMAPI → 自签 APK → 卡的 STK 菜单写入证书 SHA-1 → 刷缓存 → 诊断全绿 → 别开 TUN 代理 → 上线
+```
