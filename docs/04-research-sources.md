@@ -76,3 +76,12 @@
 
 > 3GPP FTP 的 zip 里是 .docx，macOS `textutil -convert txt` 一键转文本再 grep，
 > 核对 cause 码/状态字最快。本项目速查表（06）的每一条都按此法核过原文。
+
+## 计费费率（VOXI）
+
+- VOXI 官方费率页：https://www.voxi.co.uk/charges
+- **Charges Basic Info v1.19 PDF**（本项目归档副本 [assets/VOXI-Charges-Basic-Info-v1.19.pdf](assets/VOXI-Charges-Basic-Info-v1.19.pdf)）：
+  https://assets.ctfassets.net/49k3mgcbymb9/69rWHCyJTUFCxjbXuiOwBW/d1d35b1f8c53b75ff56486714591f887/VOXI-v5_1.19_Charges_Basic_Info_2.pdf
+- 提取技巧：VOXI 网页有 Akamai 反爬（curl 403），费率表用真浏览器开
+  https://www.voxi.co.uk/charges 点 International 页签后 DOM 里有干净的 HTML `<table>`；
+  PDF 表格 pdftotext 会打乱列序，用 `pdftotext -bbox` 拿词坐标或直接读网页表格
