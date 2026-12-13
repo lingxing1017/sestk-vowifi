@@ -187,3 +187,15 @@ VoLTE 级短信/语音全业务可用。全程唯一的"非技术"环节是运�
 4. 上线前关 TUN 代理或给 `+.3gppnetwork.org` 配直连（fake-ip 坑）
 5. 诊断页跑一遍全绿再上线
 6. 国际业务（短信/电话）先确认账户 credit 余额，零余额会被 SMSC/预检以 cause=28 / 403 拒
+
+### 计费实测（VOXI Charges Guide v1.19 核对）
+
+- **发国际短信（+86，属 ROW Zone 1-4）= 24p/条**——£5.00 → £4.76 的差额精确吻合
+- 被拒的提交（cause=28 那几条）**不计费**
+- **接听来电：免费**（ePDG 附着=网络视用户在英国本土，收电话不产生费用；未接更不涉及）
+- **主叫未接通：不计费**（计费从对方应答开始；彩铃/早期媒体/403 均免费）
+- 主叫已接通（→中国，Zone 1）：接通后余额未变动（24p 差额全部来自短信）——
+  与费率表 "Calling from UK → Inclusive allowance" 一致，**Zone 1 通话走套餐分钟数**；
+  待观察项：语音 CDR 有延迟入账可能，数小时后余额仍为 £4.76 即坐实
+- 官方费率表 PDF（Charges Basic Info v1.19）：
+  https://assets.ctfassets.net/49k3mgcbymb9/69rWHCyJTUFCxjbXuiOwBW/d1d35b1f8c53b75ff56486714591f887/VOXI-v5_1.19_Charges_Basic_Info_2.pdf
