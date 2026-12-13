@@ -56,3 +56,32 @@ DNS 解析成功 (1 条): 198.18.0.102
 | UDP 500 | 出网放行（IKE_SA_INIT） |
 | UDP 4500 | 出网放行（NAT-T/ESP-in-UDP） |
 | 代理 | ePDG 流量直连，勿走 TUN 隧道 |
+
+## 症状 4：短信 202 后收到 RP-ERROR cause=28（Unidentified subscriber）
+
+```
+>>> [发短信] ... <<< SIP/2.0 202 Accepted
+❌ 运营商短信发送失败回报 (RP-ERROR, RP-MR=1, cause=28)
+```
+
+`202` 说明 **SIP/IMS 层全部正常**（应用封装、SMSC 路由、RP-DATA 都对）；
+`cause=28` 是运营商业务系统在说"**不认识这个发件用户**"。排查顺序：
+
+1. **先测收件**：从另一台手机给这个号码发一条短信。
+   应用在后台监听 SIP MESSAGE——能收到 = 号码有短信业务，问题只在发送方向
+2. **换目的地**：发一条给英国本地号码。
+   本地通、+86 不通 = 国际短信被套餐/风控拦（英区 PAYG 常见）
+3. **查 eSIM 产品本身**：
+   - VOXI / Vodafone 官方 eSIM：短信是套餐一部分，去 My Vodafone 确认套餐在有效期
+   - **旅游数据 eSIM（挂 23415 网的第三方产品）**：多为 data-only，
+     IMS 能注册、号码能下发，但 **SMS/语音在 HLR 层未开通** → cause=28 是常态，
+     这不是应用问题，无解，只能换产品
+4. EF_MSISDN 为空 + IMS 能拿到 TEL URI 是正常组合（号码存 HLR，不存卡）
+
+语音通话同理：先拨一通试试，data-only 产品同样会在呼叫建立阶段被拒。
+
+## 症状 5：INVALID_KE_PAYLOAD (17) 重试后成功
+
+Vodafone UK ePDG 实测**只接受 DH Group 2**（data=0002 即要求的组号）。
+应用已内置自动降组重发；若手改 ePDG 或换运营商仍失败，看 `data=` 的组号对照
+RFC 里 IKE DH 组定义（2=1024-bit MODP，14=2048-bit）。

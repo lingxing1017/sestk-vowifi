@@ -38,3 +38,39 @@
    + i18n 文案全量检索无 ARA 条目）。ARA-M 只在卡自己的 STK 菜单 `Settings → ARA-M SHA-1`
 2. App 里也有「启动 STK 菜单」按钮，可直接跳过去，不用满桌面找「SIM 卡应用」
 3. 写完 ARA-M 记得飞行模式/重启，否则安卓规则缓存还是拦
+
+## 记录 002（2026-12-13）：ePDG + IMS 全链路打通
+
+同记录 001 的设备/卡/Profile。关闭 TUN 代理后（真实 DNS、Wi-Fi 内网出口）：
+
+### ePDG 建链 ✅
+- ePDG `88.82.11.208:500`（`epdg.epc.mnc015.mcc234.pub.3gppnetwork.org` 真实解析 3 条）
+- **DH 协商坑**：首发 DH=14 被回 `INVALID_KE_PAYLOAD (17), data=0002`，
+  Vodafone UK ePDG 只收 **DH Group 2**；应用自动降组重发后通过
+- NAT 检测 src/dst 均不匹配 → 转入 **UDP 4500**（NAT-T）
+- 套件：IKE `AES-CBC-128/PRF-SHA1/HMAC-SHA1-96/DH2`；Child ESP `AES-CBC-256/HMAC-SHA256-128`
+- **EAP-AKA 全过**：真实挑战 → OMAPI USIM 硬件 AUTHENTICATE（RES/CK/IK）→
+  AT_MAC 校验通过 → EAP-Success → MSK AUTH → IKE_AUTH 完成
+- ePDG 下发 IMS 内网 IPv4 + 双 P-CSCF
+
+### IMS 注册 ✅
+- P-CSCF 探测：ICMP 不通（正常，P-CSCF 常禁 ping），**TCP 5060 握手成功**
+- SIP REGISTER → 401 (Digest AKAv1-MD5) → **ISIM AKA 硬件鉴权** →
+  `ipsec-3gpp` 内层 SIP IPsec SA（hmac-sha-1-96 + aes-cbc）→ REGISTER **200 OK**
+- 本机 TEL URI/Service-Route/注册有效期 3590s 全部拿到
+
+### ARA-M 落卡实锤（GET DATA 原文解码）
+写完哈希后 [2a] 能直接读出卡的规则表，格式 `4F <AID> C1 14 <20字节哈希>`，
+**AID 为空 = 放行全部 AID**（这就是 USIM/ISIM 通道能开的原因）：
+
+| 槽 | 哈希 | 归属 |
+|---|---|---|
+| 1 | `66666666 6A2BD0BA…` | estk.me 出厂自留 |
+| 2 | `2A2FA878 BC7C…4AFA` | EasyEUICC 官方 |
+| 3 | `C9D8C1DF 0396…93B5` | **本仓库签名（用户写入）** |
+| 4 | `000…000` | 空槽（共 2 个空槽，用掉 1 个） |
+
+### MO 短信：提交成功但被网侧拒
+- SIP MESSAGE 得 `202 Accepted`，随后运营商回 **RP-ERROR cause=28（Unidentified subscriber）**
+- 定性：应用侧 SMS over IMS 链路（RP-DATA/SMSC/202/RP-ACK 监听）全部工作正常，
+  拒绝发生在**运营商业务层**——见 [03-troubleshooting.md](03-troubleshooting.md) 症状 4
