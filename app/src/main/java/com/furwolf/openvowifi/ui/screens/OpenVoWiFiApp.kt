@@ -10,7 +10,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,38 +18,43 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Dialpad
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WifiCalling3
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,9 +64,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,6 +80,7 @@ import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import kotlinx.coroutines.delay
+import me.sestk.vowifi.R
 import java.util.Locale
 
 data class OpenVoWiFiUiState(
@@ -100,7 +108,7 @@ data class OpenVoWiFiUiState(
 
 interface OpenVoWiFiActions {
     fun onSelectTab(tab: Int)
-    fun onToggleOnline()
+    fun onToggleOnline(renderedState: VoWiFiForegroundService.ConnState)
     fun onOpenChat(peer: String)
     fun onCloseChat()
     fun onSendSms(peer: String, text: String)
@@ -125,13 +133,20 @@ interface OpenVoWiFiActions {
     fun onCopyText(label: String, text: String)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OpenVoWiFiApp(
     state: OpenVoWiFiUiState,
     actions: OpenVoWiFiActions
 ) {
     val view = LocalView.current
+    val scheme = MaterialTheme.colorScheme
+    val navigationColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = scheme.onPrimaryContainer,
+        selectedTextColor = scheme.primary,
+        indicatorColor = scheme.primaryContainer,
+        unselectedIconColor = scheme.onSurfaceVariant,
+        unselectedTextColor = scheme.onSurfaceVariant
+    )
     val inChatDetail = state.currentTab == 0 && state.activeChatPeer != null
     val hasActiveCall = state.activeCall != null && state.activeCall.state != ImsSipClient.CallState.IDLE
     val showMiniCallBanner = hasActiveCall && state.callMinimized
@@ -149,7 +164,7 @@ fun OpenVoWiFiApp(
                     OpenVoWiFiTopBar(
                         connState = state.connState,
                         statusText = state.statusText,
-                        onToggleOnline = actions::onToggleOnline
+                        onToggleOnline = { actions.onToggleOnline(state.connState) }
                     )
                     if (showMiniCallBanner) {
                         MiniCallBanner(
@@ -162,8 +177,8 @@ fun OpenVoWiFiApp(
             },
             bottomBar = {
                 NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 2.dp
+                    containerColor = scheme.surface,
+                    tonalElevation = 0.dp
                 ) {
                     NavigationBarItem(
                         selected = state.currentTab == 0,
@@ -181,9 +196,10 @@ fun OpenVoWiFiApp(
                                     }
                                 }
                             ) {
-                                Icon(Icons.Rounded.Sms, contentDescription = "短信")
+                                Icon(Icons.Rounded.Sms, contentDescription = null)
                             }
                         },
+                        colors = navigationColors,
                         label = { Text("短信") }
                     )
                     NavigationBarItem(
@@ -192,7 +208,8 @@ fun OpenVoWiFiApp(
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             actions.onSelectTab(1)
                         },
-                        icon = { Icon(Icons.Rounded.Dialpad, contentDescription = "电话") },
+                        icon = { Icon(Icons.Rounded.Dialpad, contentDescription = null) },
+                        colors = navigationColors,
                         label = { Text("电话") }
                     )
                     NavigationBarItem(
@@ -201,7 +218,8 @@ fun OpenVoWiFiApp(
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             actions.onSelectTab(2)
                         },
-                        icon = { Icon(Icons.Rounded.Tune, contentDescription = "配置") },
+                        icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                        colors = navigationColors,
                         label = { Text("配置") }
                     )
                     NavigationBarItem(
@@ -210,7 +228,8 @@ fun OpenVoWiFiApp(
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             actions.onSelectTab(3)
                         },
-                        icon = { Icon(Icons.Rounded.Terminal, contentDescription = "日志") },
+                        icon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                        colors = navigationColors,
                         label = { Text("日志") }
                     )
                 }
@@ -220,6 +239,7 @@ fun OpenVoWiFiApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
             ) {
                 Crossfade(
                     targetState = state.currentTab,
@@ -314,92 +334,127 @@ fun OpenVoWiFiApp(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OpenVoWiFiTopBar(
     connState: VoWiFiForegroundService.ConnState,
     statusText: String,
     onToggleOnline: () -> Unit
 ) {
-    val dotColor = when (connState) {
-        VoWiFiForegroundService.ConnState.ONLINE -> Color(0xFF1F9D55)
-        VoWiFiForegroundService.ConnState.CONNECTING -> Color(0xFFE5A00D)
-        VoWiFiForegroundService.ConnState.OFFLINE -> MaterialTheme.colorScheme.outline
+    val scheme = MaterialTheme.colorScheme
+    val (stateLabel, fallbackDetail, actionLabel) = when (connState) {
+        VoWiFiForegroundService.ConnState.OFFLINE -> Triple("未上线", "上线后可收发短信和接打电话", "上线")
+        VoWiFiForegroundService.ConnState.CONNECTING -> Triple("正在连接", "正在建立运营商连接", "取消连接")
+        VoWiFiForegroundService.ConnState.ONLINE -> Triple("已上线", "IMS 已注册", "断开")
     }
+    val detail = statusText.takeUnless { it.isBlank() || it == stateLabel } ?: fallbackDetail
+    val (panelColor, panelContent) = when (connState) {
+        VoWiFiForegroundService.ConnState.OFFLINE -> scheme.surfaceContainer to scheme.onSurface
+        VoWiFiForegroundService.ConnState.CONNECTING -> scheme.tertiaryContainer to scheme.onTertiaryContainer
+        VoWiFiForegroundService.ConnState.ONLINE -> scheme.primaryContainer to scheme.onPrimaryContainer
+    }
+    val actionPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
 
-    TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        title = {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.WifiCalling3,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "OpenVoWiFi",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        },
-        actions = {
-            val isConnecting = connState == VoWiFiForegroundService.ConnState.CONNECTING
-            val isOnline = connState == VoWiFiForegroundService.ConnState.ONLINE
-            Button(
-                onClick = onToggleOnline,
-                enabled = !isConnecting,
-                shape = RoundedCornerShape(20.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isOnline) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White
-                ),
-                modifier = Modifier.padding(end = 10.dp)
+    Surface(color = scheme.surface) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Column(
+                modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .widthIn(max = 720.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (isConnecting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SestkBrandMark(Modifier.size(38.dp))
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text("连接中", fontSize = 13.sp)
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.PowerSettingsNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (isOnline) "断开" else "上线", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = panelColor,
+                    contentColor = panelContent
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, top = 3.dp, end = 8.dp, bottom = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(34.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = panelContent.copy(alpha = 0.09f),
+                            contentColor = panelContent
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (connState == VoWiFiForegroundService.ConnState.CONNECTING) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(17.dp),
+                                        color = panelContent,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (connState == VoWiFiForegroundService.ConnState.ONLINE) {
+                                            Icons.Rounded.WifiCalling3
+                                        } else {
+                                            Icons.Rounded.WifiOff
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {
+                                liveRegion = LiveRegionMode.Polite
+                            }
+                        ) {
+                            Text(
+                                text = stateLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (connState == VoWiFiForegroundService.ConnState.OFFLINE) {
+                            Button(onClick = onToggleOnline, contentPadding = actionPadding) {
+                                Text(actionLabel)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onToggleOnline,
+                                contentPadding = actionPadding,
+                                border = BorderStroke(1.dp, panelContent.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = panelContent)
+                            ) {
+                                Text(actionLabel)
+                            }
+                        }
+                    }
                 }
             }
+            HorizontalDivider(color = scheme.outlineVariant)
         }
-    )
+    }
 }
 
 @Composable
@@ -425,7 +480,8 @@ private fun MiniCallBanner(
     }
 
     Surface(
-        color = Color(0xFF198754),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onExpand() }
@@ -441,13 +497,11 @@ private fun MiniCallBanner(
             Icon(
                 imageVector = Icons.Rounded.Call,
                 contentDescription = null,
-                tint = Color.White,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(8.dp))
             Text(
                 text = label,
-                color = Color.White,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,

@@ -13,8 +13,8 @@ android {
         applicationId = "me.sestk.vowifi"
         minSdk = 28
         targetSdk = 37
-        versionCode = 7
-        versionName = (project.findProperty("appVersionName") as? String) ?: "2.3.0-sestk.1"
+        versionCode = 8
+        versionName = (project.findProperty("appVersionName") as? String) ?: "2.3.0-sestk.2"
     }
 
     buildTypes {
@@ -63,4 +63,6 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+
+    testImplementation("junit:junit:4.13.2")
 }

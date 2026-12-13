@@ -9,6 +9,7 @@ import com.furwolf.openvowifi.media.RtpAudioEngine
 import com.furwolf.openvowifi.sim.OmapiUsimClient
 import com.furwolf.openvowifi.tunnel.EspTunnel
 import com.furwolf.openvowifi.ui.MainActivity
+import com.furwolf.openvowifi.util.DiagnosticLog
 
 import android.Manifest
 import android.app.Notification
@@ -26,18 +27,26 @@ import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.widget.Toast
 import java.util.TreeMap
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import me.sestk.vowifi.R
 
 /**
  * VoWiFi 短信前台保活服务：
@@ -59,16 +68,18 @@ class VoWiFiForegroundService : Service() {
     }
 
     companion object {
-        const val ACTION_START = "com.furwolf.openvowifi.ACTION_START"
-        const val ACTION_STOP = "com.furwolf.openvowifi.ACTION_STOP"
-        const val ACTION_COPY_OTP = "com.furwolf.openvowifi.ACTION_COPY_OTP"
-        const val ACTION_ANSWER_CALL = "com.furwolf.openvowifi.ACTION_ANSWER_CALL"
-        const val ACTION_HANGUP_CALL = "com.furwolf.openvowifi.ACTION_HANGUP_CALL"
+        const val ACTION_START = "me.sestk.vowifi.ACTION_START"
+        const val ACTION_STOP = "me.sestk.vowifi.ACTION_STOP"
+        const val ACTION_COPY_OTP = "me.sestk.vowifi.ACTION_COPY_OTP"
+        const val ACTION_ANSWER_CALL = "me.sestk.vowifi.ACTION_ANSWER_CALL"
+        const val ACTION_HANGUP_CALL = "me.sestk.vowifi.ACTION_HANGUP_CALL"
 
         const val EXTRA_OTP = "extra_otp"
         const val EXTRA_OPEN_PEER = "extra_open_peer"
         const val EXTRA_OPEN_CALL = "extra_open_call"
         const val EXTRA_NOTIF_ID = "extra_notif_id"
+        const val EXTRA_CALL_ID = "extra_call_id"
+        const val EXTRA_CALL_ACTION_TOKEN = "extra_call_action_token"
 
         private const val CHANNEL_STATUS = "vowifi_status"
         private const val CHANNEL_SMS = "vowifi_sms"
@@ -115,11 +126,12 @@ class VoWiFiForegroundService : Service() {
         }
 
         fun appendGlobalLog(line: String) {
+            val display = DiagnosticLog.forDisplay(line)
             synchronized(logLock) {
                 if (logLines.size >= 800) logLines.removeFirst()
-                logLines.addLast(line)
+                logLines.addLast(display)
             }
-            for (l in listeners) l.onLogAppended(line)
+            for (l in listeners) l.onLogAppended(display)
         }
 
         fun startOnline(context: Context) {
@@ -147,9 +159,44 @@ class VoWiFiForegroundService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
 
-    @Volatile private var activeUsim: OmapiUsimClient? = null
-    @Volatile private var activeTunnel: EspTunnel? = null
-    @Volatile private var activeSip: ImsSipClient? = null
+    private data class OnlineSession(
+        val usim: OmapiUsimClient,
+        val tunnel: EspTunnel,
+        val sip: ImsSipClient
+    ) {
+        fun close() {
+            runCatching { sip.close() }
+            runCatching { tunnel.close() }
+            runCatching { usim.close() }
+        }
+    }
+
+    // 生命周期切换只在主线程写入，连接线程用代次校验结果/回调是否仍属于当前会话。
+    private val connectionIo = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "SESTK-Connection").apply { isDaemon = true }
+    }
+    private val retryBudget = ReconnectBudget()
+    @Volatile private var connectionEpoch = 0L
+    @Volatile private var wantsOnline = false
+    private var connectFuture: Future<*>? = null
+    private var retryTask: Runnable? = null
+    @Volatile private var activeSession: OnlineSession? = null
+    private val activeSip get() = activeSession?.sip
+
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var observedNetwork: Network? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val checkDefaultNetwork = Runnable {
+        val next = connectivity?.activeNetwork
+        val previous = observedNetwork
+        observedNetwork = next
+        if (next != previous && wantsOnline && (activeSession != null || connectFuture != null)) {
+            retryConnection(if (next == null) "默认网络已断开" else "默认网络已切换")
+        }
+    }
+
+    private data class IncomingAction(val callId: String, val token: String)
+    @Volatile private var incomingAction: IncomingAction? = null
 
     @Volatile private var activeRingtone: Ringtone? = null
     @Volatile private var activeRingbackTone: ToneGenerator? = null
@@ -170,6 +217,7 @@ class VoWiFiForegroundService : Service() {
         callLogRepo = CallLogRepository(this)
         notifManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureNotificationChannels()
+        observeDefaultNetwork()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -181,10 +229,12 @@ class VoWiFiForegroundService : Service() {
                 val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
                 if (!otp.isNullOrBlank()) {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("OTP", otp))
-                    mainHandler.post {
-                        Toast.makeText(applicationContext, "已复制验证码: $otp", Toast.LENGTH_SHORT).show()
+                    val clip = ClipData.newPlainText("OTP", otp)
+                    clip.description.extras = android.os.PersistableBundle().apply {
+                        putBoolean("android.content.extra.IS_SENSITIVE", true)
                     }
+                    cm.setPrimaryClip(clip)
+                    toast("已复制验证码")
                     if (notifId > 0) notifManager.cancel(notifId)
                 }
                 if (currentState == ConnState.OFFLINE) stopSelf()
@@ -192,42 +242,49 @@ class VoWiFiForegroundService : Service() {
             }
 
             ACTION_STOP -> {
-                teardownAsync(stopServiceAfter = true)
-                return START_NOT_STICKY
-            }
-
-            ACTION_ANSWER_CALL -> {
-                answerCall()
-                val openIntent = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra(EXTRA_OPEN_CALL, true)
-                }
-                startActivity(openIntent)
-                return START_STICKY
+                val label = if (currentState == ConnState.CONNECTING) "已取消连接" else "未上线"
+                appendGlobalLog("🔌 ${if (label == "已取消连接") label else "已主动断开 SESTK VoWiFi"}")
+                endSession(label)
             }
 
             ACTION_HANGUP_CALL -> {
-                hangupCall()
-                return START_STICKY
+                val callId = intent.getStringExtra(EXTRA_CALL_ID)
+                val token = intent.getStringExtra(EXTRA_CALL_ACTION_TOKEN)
+                if (callId != null && token != null && isIncomingNotificationCurrent(callId, token)) {
+                    hangupCall(callId, notificationToken = token)
+                }
+                if (!wantsOnline) stopSelf()
             }
 
             ACTION_START -> {
-                if (currentState == ConnState.CONNECTING || currentState == ConnState.ONLINE) {
-                    return START_STICKY
+                if (wantsOnline) return START_NOT_STICKY
+                if (!setForegroundTypes("正在连接 ePDG…", microphone = false)) {
+                    endSession("系统未允许启动前台服务")
+                    return START_NOT_STICKY
                 }
-                enterForeground("正在连接 ePDG 并注册 IMS...")
-                connectAsync()
-                return START_STICKY
+                retryBudget.reset()
+                clearLogs()
+                wantsOnline = true
+                connectAsync(++connectionEpoch)
             }
+
+            else -> if (!wantsOnline) stopSelf()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-        teardownBlocking(logAction = false)
+        networkCallback?.let { cb -> runCatching { connectivity?.unregisterNetworkCallback(cb) } }
+        networkCallback = null
+        mainHandler.removeCallbacks(checkDefaultNetwork)
+        invalidateSession()
+        if (instance === this && currentState != ConnState.OFFLINE) {
+            updateState(ConnState.OFFLINE, "服务已停止", "")
+        }
         scheduler.shutdownNow()
+        connectionIo.shutdown()
         if (instance === this) instance = null
+        super.onDestroy()
     }
 
     fun sendSmsAsync(destNumber: String, text: String, smscOverride: String = "") {
@@ -265,41 +322,84 @@ class VoWiFiForegroundService : Service() {
     }
 
     fun placeCall(destNumber: String) {
-        val sip = activeSip
-        val tunnel = activeTunnel
-        if (sip == null || tunnel == null || !sip.isRegistered) {
-            mainHandler.post { Toast.makeText(applicationContext, "VoWiFi 尚未上线", Toast.LENGTH_SHORT).show() }
+        val session = activeSession
+        if (session == null || !session.sip.isRegistered) {
+            toast("SESTK VoWiFi 尚未上线")
             return
         }
-        upgradeForegroundForCall(inCall = true)
+        val sip = session.sip
+        if (sip.getActiveCallInfo() != null || !enableCallMicrophone()) return
         Thread({
-            sip.placeCall(destNumber) { localRtpPort ->
-                RtpAudioEngine(applicationContext, tunnel, localRtpPort, ::appendGlobalLog)
+            try {
+                sip.placeCall(destNumber) { localRtpPort ->
+                    RtpAudioEngine(applicationContext, session.tunnel, localRtpPort, ::appendGlobalLog)
+                }
+            } catch (e: Exception) {
+                appendGlobalLog("⚠️ 拨出失败：${e.javaClass.simpleName}")
+                toast("拨号未成功，请查看日志")
+            } finally {
+                resetMicrophoneIfIdle(session)
             }
-        }, "VoWiFi-CallOut").start()
+        }, "SESTK-CallOut").start()
     }
 
-    fun answerCall() {
-        val sip = activeSip
-        val tunnel = activeTunnel
-        if (sip == null || tunnel == null) return
-        stopAllTones()
-        notifManager.cancel(NOTIF_ID_INCOMING_CALL)
-        upgradeForegroundForCall(inCall = true)
+    fun isIncomingNotificationCurrent(callId: String, token: String): Boolean =
+        incomingAction == IncomingAction(callId, token) && hasIncomingCall(callId)
+
+    fun hasIncomingCall(callId: String): Boolean = activeSip?.getActiveCallInfo()?.let {
+        it.callId == callId && it.state == ImsSipClient.CallState.INCOMING_RINGING
+    } == true
+
+    fun answerCall(callId: String, notificationToken: String? = null) {
+        val session = activeSession ?: return
+        fun stillRinging(): Boolean = activeSession === session && if (notificationToken == null) {
+            hasIncomingCall(callId)
+        } else {
+            isIncomingNotificationCurrent(callId, notificationToken)
+        }
+        if (!stillRinging() || !enableCallMicrophone()) return
         Thread({
-            sip.answerIncomingCall { localRtpPort ->
-                RtpAudioEngine(applicationContext, tunnel, localRtpPort, ::appendGlobalLog)
+            try {
+                if (!stillRinging()) return@Thread
+                session.sip.answerIncomingCall(callId) { localRtpPort ->
+                    RtpAudioEngine(applicationContext, session.tunnel, localRtpPort, ::appendGlobalLog)
+                }
+            } catch (e: Exception) {
+                appendGlobalLog("⚠️ 接听失败：${e.javaClass.simpleName}")
+                toast("接听未成功，请查看日志")
+            } finally {
+                resetMicrophoneIfIdle(session)
             }
-        }, "VoWiFi-CallAnswer").start()
+        }, "SESTK-CallAnswer").start()
     }
 
-    fun hangupCall() {
-        stopAllTones()
-        notifManager.cancel(NOTIF_ID_INCOMING_CALL)
+    fun hangupCall(callId: String, notificationToken: String? = null) {
         val sip = activeSip ?: return
         Thread({
-            sip.hangupOrRejectCall()
-        }, "VoWiFi-CallHangup").start()
+            try {
+                if (notificationToken != null && !isIncomingNotificationCurrent(callId, notificationToken)) return@Thread
+                sip.hangupOrRejectCall(callId, requireRinging = notificationToken != null)
+            } catch (e: Exception) {
+                appendGlobalLog("⚠️ 结束通话时信令连接失效：${e.javaClass.simpleName}")
+            }
+        }, "SESTK-CallHangup").start()
+    }
+
+    private fun enableCallMicrophone(): Boolean {
+        if (setForegroundTypes(currentStatusText, microphone = true)) return true
+        appendGlobalLog("⚠️ 麦克风前台权限未就绪，未接听或拨出")
+        toast("请打开 SESTK VoWiFi 并允许麦克风，再接听或拨出")
+        return false
+    }
+
+    private fun resetMicrophoneIfIdle(session: OnlineSession) {
+        mainHandler.post {
+            if (activeSession !== session) return@post
+            val call = session.sip.getActiveCallInfo()
+            if (call == null || call.state == ImsSipClient.CallState.INCOMING_RINGING) {
+                setForegroundTypes(currentStatusText, microphone = false)
+            }
+        }
     }
 
     fun sendDtmf(digit: Char) {
@@ -330,123 +430,163 @@ class VoWiFiForegroundService : Service() {
         }
     }
 
-    private fun connectAsync() {
-        updateState(ConnState.CONNECTING, "正在连接 ePDG...", "")
-        clearLogs()
+    private fun observeDefaultNetwork() {
+        val manager = connectivity ?: return
+        observedNetwork = manager.activeNetwork
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = scheduleSample()
+            override fun onLost(network: Network) = scheduleSample()
 
-        Thread({
-            val wl = acquireShortWakeLock("VoWiFiConnect", 30_000L)
+            private fun scheduleSample() {
+                // Network switches can emit both lost and available; sample the settled default once.
+                mainHandler.removeCallbacks(checkDefaultNetwork)
+                mainHandler.postDelayed(checkDefaultNetwork, 600L)
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(cb, mainHandler)
+            networkCallback = cb
+        } catch (e: RuntimeException) {
+            appendGlobalLog("ℹ️ 默认网络监听不可用：${e.javaClass.simpleName}；仍监测隧道和 IMS 失效")
+        }
+    }
+
+    private fun isCurrent(epoch: Long): Boolean = wantsOnline && connectionEpoch == epoch
+
+    private fun connectAsync(epoch: Long) {
+        if (!isCurrent(epoch)) return
+        showConnecting("正在连接 ePDG…")
+        connectFuture = connectionIo.submit(Runnable {
+            val wl = acquireShortWakeLock("connect", 30_000L)
             var usim: OmapiUsimClient? = null
             var tunnel: EspTunnel? = null
             var sip: ImsSipClient? = null
+            var live: IkeV2EpdgClient.LiveEpdgTunnel? = null
+            var handedOff = false
+            fun ensureCurrent() {
+                if (!isCurrent(epoch) || Thread.currentThread().isInterrupted) throw InterruptedException()
+            }
+            val emit: (String) -> Unit = { line -> if (isCurrent(epoch)) appendGlobalLog(line) }
             try {
+                ensureCurrent()
                 val cfg = repo.loadConfig()
-                appendGlobalLog("========================================")
-                appendGlobalLog("VoWiFi 前台服务启动")
-                appendGlobalLog("========================================")
-
-                usim = OmapiUsimClient(applicationContext)
-                if (!usim.connect(log = ::appendGlobalLog)) {
-                    appendGlobalLog("❌ 无法通过 OMAPI 打开 USIM（请确认应用签名已获卡片 ARA-M 授权）")
-                    failAndStop("OMAPI 连接失败")
-                    usim.close()
-                    return@Thread
-                }
-
-                val profile = usim.readProfileInfo(::appendGlobalLog)
-                if (profile == null) {
-                    appendGlobalLog("❌ 读取当前激活 Profile IMSI 失败")
-                    failAndStop("读卡失败")
-                    usim.close()
-                    return@Thread
-                }
-                if (!profile.smscNumber.isNullOrBlank()) {
-                    currentLearnedSmsc = profile.smscNumber
-                }
-
-                val epdgRes = IkeV2EpdgClient().connectAndAcquireImsConfig(
-                    usimClient = usim,
+                emit("══ SESTK VoWiFi · 开始连接 ══")
+                val sim = OmapiUsimClient(applicationContext).also { usim = it }
+                check(sim.connect(log = emit)) { "OMAPI 连接失败；请检查卡槽和 STK 工具箱中的 ARA-M 指纹" }
+                ensureCurrent()
+                val profile = checkNotNull(sim.readProfileInfo(emit)) { "无法读取活动 eSIM Profile" }
+                ensureCurrent()
+                val epdg = IkeV2EpdgClient().connectAndAcquireImsConfig(
+                    usimClient = sim,
                     profile = profile,
                     epdgHostOverride = cfg.epdgOverride,
                     apn = cfg.apn,
                     naiOverride = cfg.naiOverride,
                     keepAlive = true,
-                    log = ::appendGlobalLog
+                    log = emit
                 )
-                val live = epdgRes.liveTunnel
-                if (!epdgRes.success || live == null) {
-                    appendGlobalLog("❌ ePDG 建链失败: ${epdgRes.failureReason}")
-                    failAndStop("ePDG 建链失败")
-                    usim.close()
-                    return@Thread
+                live = epdg.liveTunnel
+                ensureCurrent()
+                val liveTunnel = live
+                check(epdg.success && liveTunnel != null) {
+                    "ePDG 建链失败：${epdg.failureReason.orEmpty().ifBlank { "没有可用隧道" }}"
                 }
-
-                updateState(ConnState.CONNECTING, "ePDG 已连通，正在注册 IMS...", "")
-                tunnel = EspTunnel(live, ::appendGlobalLog)
-                tunnel.start()
-
-                sip = ImsSipClient(
-                    tunnel = tunnel,
-                    usimClient = usim,
+                onCurrent(epoch) { showConnecting("ePDG 已连通，正在注册 IMS…") }
+                val esp = EspTunnel(liveTunnel, emit).also { tunnel = it }
+                esp.onTunnelBroken = { reason -> onCurrent(epoch) { retryConnection(reason) } }
+                val client = ImsSipClient(
+                    tunnel = esp,
+                    usimClient = sim,
                     profile = profile,
-                    log = ::appendGlobalLog,
-                    onSmsReceived = { mtSms -> handleIncomingMtSms(mtSms) },
+                    log = emit,
+                    onSmsReceived = { sms -> if (isCurrent(epoch)) handleIncomingMtSms(sms) },
                     onRpDeliveryReport = { rpMr, ok, _ ->
-                        repo.updateDeliveryByRpMr(rpMr, ok)
-                        notifySmsChanged()
+                        if (isCurrent(epoch)) {
+                            repo.updateDeliveryByRpMr(rpMr, ok)
+                            notifySmsChanged()
+                        }
                     },
                     callListener = object : ImsSipClient.CallEventListener {
-                        override fun onCallStateChanged(info: ImsSipClient.ActiveCallInfo?) {
-                            handleCallStateChanged(info)
-                        }
+                        override fun onCallStateChanged(info: ImsSipClient.ActiveCallInfo?) =
+                            onCurrent(epoch) { handleCallStateChanged(info) }
 
-                        override fun onCallEnded(reason: String) {
+                        override fun onCallEnded(reason: String) = onCurrent(epoch) {
                             recordEndedCall(reason)
-                            stopAllTones()
-                            notifManager.cancel(NOTIF_ID_INCOMING_CALL)
-                            upgradeForegroundForCall(inCall = false)
+                            dismissIncomingCall()
+                            setForegroundTypes(currentStatusText, microphone = false)
                             for (l in listeners) l.onCallEnded(reason)
                         }
 
-                        override fun onEarlyMediaStarted() {
-                            stopRingbackTone()
-                        }
-                    }
-                )
+                        override fun onEarlyMediaStarted() = onCurrent(epoch) { stopRingbackTone() }
+                    },
+                    onRegistrationLost = { reason -> onCurrent(epoch) { retryConnection(reason) } }
+                ).also { sip = it }
+                esp.start()
+                ensureCurrent()
+                check(client.register()) { "IMS SIP 注册失败，请查看日志" }
+                ensureCurrent()
 
-                val ok = sip.register()
-                if (!ok) {
-                    appendGlobalLog("❌ IMS SIP REGISTER 注册失败")
-                    sip.close()
-                    tunnel.close()
-                    usim.close()
-                    failAndStop("IMS 注册失败")
-                    return@Thread
-                }
-
-                activeUsim = usim
-                activeTunnel = tunnel
-                activeSip = sip
-                if (!sip.learnedSmsc.isNullOrBlank()) {
-                    currentLearnedSmsc = sip.learnedSmsc
-                }
-
-                val phoneLabel = sip.associatedTelUri?.removePrefix("tel:")
-                    ?: sip.associatedSipUri?.removePrefix("sip:")?.substringBefore("@")
+                val session = OnlineSession(sim, esp, client)
+                val label = client.associatedTelUri?.removePrefix("tel:")
                     ?: "${profile.mcc}-${profile.mnc}"
-
-                updateState(ConnState.ONLINE, "IMS 已在线 ($phoneLabel)", phoneLabel)
-                notifManager.notify(NOTIF_ID_FG, buildStatusNotification("在线 · $phoneLabel"))
-            } catch (e: Throwable) {
-                appendGlobalLog("\n[服务异常] ${e.javaClass.name}: ${e.message}")
-                try { sip?.close() } catch (_: Throwable) {}
-                try { tunnel?.close() } catch (_: Throwable) {}
-                try { usim?.close() } catch (_: Throwable) {}
-                failAndStop("连接异常: ${e.message}")
+                handedOff = mainHandler.post {
+                    if (!isCurrent(epoch)) {
+                        closeSessionAsync(session)
+                    } else {
+                        connectFuture = null
+                        activeSession = session
+                        currentLearnedSmsc = client.learnedSmsc ?: profile.smscNumber
+                        retryBudget.connected(SystemClock.elapsedRealtime())
+                        updateState(ConnState.ONLINE, "IMS 已在线", label)
+                        refreshForegroundNotification()
+                    }
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (e: Exception) {
+                val reason = DiagnosticLog.forDisplay(e.message?.take(200) ?: "连接异常：${e.javaClass.simpleName}")
+                emit("❌ $reason")
+                onCurrent(epoch) {
+                    if (retryBudget.hasRetried) retryConnection(reason) else endSession(reason)
+                }
             } finally {
+                if (!handedOff) {
+                    runCatching { sip?.close() }
+                    runCatching { tunnel?.close() }
+                    if (tunnel == null) runCatching { live?.socket?.close() }
+                    runCatching { usim?.close() }
+                }
                 releaseWakeLock(wl)
             }
-        }, "VoWiFi-Connect").start()
+        })
+    }
+
+    private fun onCurrent(epoch: Long, action: () -> Unit) {
+        mainHandler.post { if (isCurrent(epoch)) action() }
+    }
+
+    private fun showConnecting(status: String) {
+        updateState(ConnState.CONNECTING, status, "")
+        refreshForegroundNotification()
+    }
+
+    private fun retryConnection(reason: String) {
+        val retry = retryBudget.disconnected(SystemClock.elapsedRealtime())
+        if (retry == null) {
+            appendGlobalLog("❌ 自动重连次数已用完，可检查网络后手动上线")
+            endSession("重连未成功 · 请检查网络后重试")
+            return
+        }
+        invalidateSession()
+        wantsOnline = true
+        val epoch = connectionEpoch
+        val status = "连接中断 · ${retry.delayMs / 1000} 秒后重试（${retry.number}/${retry.limit}）"
+        appendGlobalLog("↻ $reason · $status")
+        showConnecting(status)
+        retryTask = Runnable {
+            retryTask = null
+            if (isCurrent(epoch)) connectAsync(epoch)
+        }.also { mainHandler.postDelayed(it, retry.delayMs) }
     }
 
     private fun handleIncomingMtSms(mtSms: Sms3gppCodec.DecodedRpMessage.MtSms) {
@@ -467,7 +607,7 @@ class VoWiFiForegroundService : Service() {
                 MultipartBuffer(mtSms.sender, concat.totalParts)
             }
             buf.parts[concat.partSeq] = mtSms.text
-            appendGlobalLog("🧩 收到长短信分片 [${concat.partSeq}/${concat.totalParts}] (ref=${concat.refNum}, from=${mtSms.sender})")
+            appendGlobalLog("🧩 收到长短信分片 [${concat.partSeq}/${concat.totalParts}] (ref=${concat.refNum})")
 
             if (buf.parts.size >= buf.totalParts) {
                 buf.flushFuture?.cancel(false)
@@ -485,7 +625,7 @@ class VoWiFiForegroundService : Service() {
                         }
                     }
                     partial?.let {
-                        appendGlobalLog("⚠️ 长短信分片超时未收齐，已兜底入库现有分片 (from=${mtSms.sender})")
+                        appendGlobalLog("⚠️ 长短信分片超时未收齐，已保存已收到的分片")
                         commitIncomingSms(mtSms.sender, it)
                     }
                 }, 15, TimeUnit.SECONDS)
@@ -532,6 +672,7 @@ class VoWiFiForegroundService : Service() {
             .setAutoCancel(true)
             .setContentIntent(openPi)
             .setCategory(Notification.CATEGORY_MESSAGE)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
 
         // 若检测到验证码，直接在通知栏提供「复制验证码」快捷按钮
         val otp = Sms3gppCodec.extractOtpCode(body)
@@ -549,7 +690,7 @@ class VoWiFiForegroundService : Service() {
             )
             val action = Notification.Action.Builder(
                 android.R.drawable.ic_menu_edit,
-                "复制验证码 $otp",
+                "复制验证码",
                 copyPi
             ).build()
             builder.addAction(action)
@@ -558,12 +699,25 @@ class VoWiFiForegroundService : Service() {
         notifManager.notify(notifId, builder.build())
     }
 
-    private fun enterForeground(statusText: String) {
+    private fun setForegroundTypes(statusText: String, microphone: Boolean): Boolean {
+        if (microphone && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return false
         val notif = buildStatusNotification(statusText)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIF_ID_FG, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
-        } else {
-            startForeground(NOTIF_ID_FG, notif)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                var types = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+                } else ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
+                if (microphone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                }
+                startForeground(NOTIF_ID_FG, notif, types)
+            } else {
+                startForeground(NOTIF_ID_FG, notif)
+            }
+            true
+        } catch (e: RuntimeException) {
+            appendGlobalLog("⚠️ 前台服务状态更新失败：${e.javaClass.simpleName}")
+            false
         }
     }
 
@@ -593,14 +747,14 @@ class VoWiFiForegroundService : Service() {
 
         return Notification.Builder(this, CHANNEL_STATUS)
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
-            .setContentTitle("OpenVoWiFi")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText(detail)
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_menu_close_clear_cancel,
-                    "断开",
+                    if (currentState == ConnState.CONNECTING) "取消连接" else "断开",
                     stopPi
                 ).build()
             )
@@ -623,23 +777,13 @@ class VoWiFiForegroundService : Service() {
         }
         when (info?.state) {
             ImsSipClient.CallState.INCOMING_RINGING -> {
-                startIncomingRingtone()
-                postIncomingCallNotification(info.peerDisplay)
+                if (incomingAction?.callId != info.callId) startIncomingRingtone()
+                postIncomingCallNotification(info)
             }
-            ImsSipClient.CallState.OUTGOING_RINGING -> {
-                startRingbackTone()
-            }
-            ImsSipClient.CallState.ACTIVE -> {
-                stopAllTones()
-                notifManager.cancel(NOTIF_ID_INCOMING_CALL)
-                upgradeForegroundForCall(inCall = true)
-            }
-            null, ImsSipClient.CallState.IDLE -> {
-                stopAllTones()
-                notifManager.cancel(NOTIF_ID_INCOMING_CALL)
-                upgradeForegroundForCall(inCall = false)
-            }
-            else -> {}
+            ImsSipClient.CallState.OUTGOING_RINGING -> startRingbackTone()
+            ImsSipClient.CallState.ACTIVE -> dismissIncomingCall()
+            null, ImsSipClient.CallState.IDLE -> dismissIncomingCall()
+            else -> Unit
         }
         for (l in listeners) l.onCallStateChanged(info)
     }
@@ -683,60 +827,50 @@ class VoWiFiForegroundService : Service() {
         stopRingbackTone()
     }
 
-    private fun postIncomingCallNotification(caller: String) {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+    private fun postIncomingCallNotification(info: ImsSipClient.ActiveCallInfo) {
+        val action = incomingAction?.takeIf { it.callId == info.callId }
+            ?: IncomingAction(info.callId, UUID.randomUUID().toString()).also { incomingAction = it }
+        fun callUri(verb: String): Uri = Uri.Builder().scheme("sestk").authority("call")
+            .appendPath(verb).appendPath(action.token).build()
+        fun Intent.forCall(verb: String): Intent = apply {
+            data = callUri(verb)
+            putExtra(EXTRA_CALL_ID, action.callId)
+            putExtra(EXTRA_CALL_ACTION_TOKEN, action.token)
+        }
+        val activityFlags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        val openIntent = Intent(this, MainActivity::class.java).forCall("show").apply {
+            flags = activityFlags
             putExtra(EXTRA_OPEN_CALL, true)
         }
-        val openPi = PendingIntent.getActivity(
-            this, 5001, openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val ansIntent = Intent(this, VoWiFiForegroundService::class.java).apply { action = ACTION_ANSWER_CALL }
-        val ansPi = PendingIntent.getService(
-            this, 5002, ansIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val rejIntent = Intent(this, VoWiFiForegroundService::class.java).apply { action = ACTION_HANGUP_CALL }
-        val rejPi = PendingIntent.getService(
-            this, 5003, rejIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
+        val ansIntent = Intent(this, MainActivity::class.java).forCall("answer").apply {
+            flags = activityFlags
+            this.action = ACTION_ANSWER_CALL
+        }
+        val rejIntent = Intent(this, VoWiFiForegroundService::class.java).forCall("reject").apply {
+            this.action = ACTION_HANGUP_CALL
+        }
+        val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openPi = PendingIntent.getActivity(this, 5001, openIntent, piFlags)
+        val ansPi = PendingIntent.getActivity(this, 5002, ansIntent, piFlags)
+        val rejPi = PendingIntent.getService(this, 5003, rejIntent, piFlags)
         val notif = Notification.Builder(this, CHANNEL_CALL)
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
-            .setContentTitle("VoWiFi 语音来电")
-            .setContentText("主叫：$caller")
+            .setContentTitle("SESTK 语音来电")
+            .setContentText("主叫：${info.peerDisplay}")
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(openPi)
             .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_call, "接听", ansPi).build())
             .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "拒接", rejPi).build())
             .build()
-
         notifManager.notify(NOTIF_ID_INCOMING_CALL, notif)
     }
 
-    private fun upgradeForegroundForCall(inCall: Boolean) {
-        if (currentState == ConnState.OFFLINE) return
-        val notif = buildStatusNotification(currentStatusText)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            val fgType = if (inCall && hasMic) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
-            }
-            try {
-                startForeground(NOTIF_ID_FG, notif, fgType)
-            } catch (_: Throwable) {
-                notifManager.notify(NOTIF_ID_FG, notif)
-            }
-        } else {
-            notifManager.notify(NOTIF_ID_FG, notif)
-        }
+    private fun dismissIncomingCall() {
+        incomingAction = null
+        stopAllTones()
+        notifManager.cancel(NOTIF_ID_INCOMING_CALL)
     }
 
     private fun ensureNotificationChannels() {
@@ -769,41 +903,43 @@ class VoWiFiForegroundService : Service() {
         notifManager.createNotificationChannel(callChannel)
     }
 
-    private fun failAndStop(reason: String) {
-        updateState(ConnState.OFFLINE, reason, "")
+    private fun endSession(status: String) {
+        invalidateSession()
+        updateState(ConnState.OFFLINE, status, "")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    private fun teardownAsync(stopServiceAfter: Boolean) {
-        Thread({
-            teardownBlocking(logAction = true)
-            if (stopServiceAfter) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-        }, "VoWiFi-Stop").start()
+    private fun invalidateSession() {
+        wantsOnline = false
+        ++connectionEpoch
+        retryTask?.let { mainHandler.removeCallbacks(it) }
+        retryTask = null
+        connectFuture?.cancel(true)
+        connectFuture = null
+        val existing = activeSession
+        activeSession = null
+        currentLearnedSmsc = null
+        val hadCall = currentCall != null
+        currentCall = null
+        dismissIncomingCall()
+        if (hadCall) {
+            recordEndedCall("连接已断开")
+            for (l in listeners) l.onCallStateChanged(null)
+        }
+        if (existing != null) closeSessionAsync(existing)
     }
 
-    private fun teardownBlocking(logAction: Boolean) {
-        stopAllTones()
-        notifManager.cancel(NOTIF_ID_INCOMING_CALL)
-        currentCall = null
-        val sip = activeSip
-        val tunnel = activeTunnel
-        val usim = activeUsim
-        activeSip = null
-        activeTunnel = null
-        activeUsim = null
-
-        try { sip?.close() } catch (_: Throwable) {}
-        try { tunnel?.close() } catch (_: Throwable) {}
-        try { usim?.close() } catch (_: Throwable) {}
-
-        if (logAction) {
-            appendGlobalLog("\n🔌 已主动注销 IMS 并断开 VoWiFi 隧道。")
+    private fun closeSessionAsync(session: OnlineSession) {
+        try {
+            connectionIo.execute { session.close() }
+        } catch (_: RejectedExecutionException) {
+            Thread({ session.close() }, "SESTK-Cleanup").apply { isDaemon = true; start() }
         }
-        updateState(ConnState.OFFLINE, "未上线", "")
+    }
+
+    private fun toast(text: String) {
+        mainHandler.post { Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show() }
     }
 
     private fun updateState(state: ConnState, statusText: String, phoneLabel: String) {
@@ -864,7 +1000,7 @@ class VoWiFiForegroundService : Service() {
     private fun acquireShortWakeLock(tag: String, timeoutMs: Long): PowerManager.WakeLock? {
         return try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenVoWiFi:$tag").apply {
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SESTK:$tag").apply {
                 acquire(timeoutMs)
             }
         } catch (_: Throwable) {

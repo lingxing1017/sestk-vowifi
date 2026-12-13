@@ -177,16 +177,27 @@ object EapAkaCrypto {
     }
 
     /**
-     * 校验 ePDG 下发 EAP-AKA/AKA' 报文中的 AT_MAC
+     * 校验 ePDG 下发 EAP-AKA/AKA' 报文中的 AT_MAC (RFC 4187 §10.15 / RFC 5448 §9.5)。
+     *
+     * 恒时比较（MessageDigest.isEqual），比较结果不泄露匹配字节数量；
+     * AT_MAC 缺失或长度非法同样返回 false，调用方必须将其视为鉴权失败。
      */
     fun verifyAtMac(pkt: EapPacket, keys: EapAkaKeys): Boolean {
         val expectedMac = extractMac(pkt) ?: return false
+        if (expectedMac.size != 16) return false
         val copy = pkt.raw.copyOf()
         // 找到 AT_MAC 位置并将其 16 字节值清零
         val macOffset = findAtMacValueOffset(copy) ?: return false
         for (i in 0 until 16) copy[macOffset + i] = 0
         val computed = computeAtMac(copy, keys)
-        return computed.contentEquals(expectedMac)
+        return MessageDigest.isEqual(computed, expectedMac)
+    }
+
+    /** 报文中是否存在格式合法的 AT_MAC（用于区分“缺失”与“不匹配”） */
+    fun hasValidAtMac(pkt: EapPacket): Boolean {
+        val mac = extractMac(pkt) ?: return false
+        if (mac.size != 16) return false
+        return findAtMacValueOffset(pkt.raw) != null
     }
 
     /**

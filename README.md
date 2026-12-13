@@ -5,9 +5,9 @@
 > SESTK = **S**ecure-**E**lement + **eSTK**：把安全元素（SIM/eUICC）里的 EAP-AKA 钥匙，用在你自己的用户态 VoWiFi 隧道上。
 
 ## 与上游的差异
-- 应用品牌更名 **SESTK**（applicationId `me.sestk.vowifi`，可与上游版共存）
-- 使用**本仓库自己的签名密钥**发布 APK —— 把签名证书 SHA-1 写入 eSTK.me 卡的 ARA-M 即可用
-- 其余功能与上游 v2.3.0 完全一致（IKEv2/ePDG、EAP-AKA(A')、SMS over IMS、AMR-WB 语音）
+- 统一品牌 **SESTK VoWiFi**：独立图标、日夜主题、连接状态和卡侧授权指引（应用标识 `me.sestk.vowifi` 可与上游版共存）。
+- 用固定的 SESTK 签名证书发布；同一签名升级时，无需重写卡内的 ARA-M 指纹。
+- 本版增强 ePDG/AKA 校验、断线恢复、来电与短信处理，详见[定制版说明与复测清单](docs/08-sestk-release.md)。
 
 ## eSTK.me 卡上启用（两步）
 1. 安装本仓库 Release 里的 APK（已签名）

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Chamfered SIM, with a cold highlight and engraved contact pads. -->
+    <path
+        android:fillColor="#EEF7FF"
+        android:pathData="M37,27 H54 L66,39 V71 Q66,77 60,77 H37 Q31,77 31,71 V33 Q31,27 37,27 Z" />
+    <path
+        android:fillColor="#A1DCCC"
+        android:pathData="M54,27 L66,39 H58 Q54,39 54,35 Z" />
+    <path
+        android:fillColor="#2E5A72"
+        android:pathData="M39,46 H51 Q54,46 54,49 V64 Q54,67 51,67 H39 Q36,67 36,64 V49 Q36,46 39,46 Z" />
+    <path
+        android:pathData="M37,52 H44 V58 H50 M37,62 H41 V66 M47,47 V52 H53"
+        android:strokeColor="#BDE6DE"
+        android:strokeWidth="1.6" />
+    <!-- A radio beacon interrupts the SIM silhouette instead of copying a carrier mark. -->
+    <path
+        android:fillColor="#142E4B"
+        android:pathData="M84,63 A18,18 0,1 1,48 63 A18,18 0,1 1,84 63 Z"
+        android:strokeColor="#38617A"
+        android:strokeWidth="1.2" />
+    <path
+        android:pathData="M55,59 Q66,47 77,59 M59,63 Q66,55 73,63 M63,67 Q66,63 69,67"
+        android:strokeColor="#9FF6DA"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.6" />
+    <path
+        android:fillColor="#9FF6DA"
+        android:pathData="M68,71 A2,2 0,1 1,64 71 A2,2 0,1 1,68 71 Z" />
+</vector>

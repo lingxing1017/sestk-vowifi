@@ -161,7 +161,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
 
         val imsi = decodeImsi(imsiRaw)
         if (imsi.length < 6) {
-            log("❌ EF_IMSI 解码异常: raw=${HexUtils.bytesToHex(imsiRaw)} -> '$imsi'")
+            log("❌ EF_IMSI 解码异常（标识数据省略）")
             return null
         }
 
@@ -192,7 +192,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         // 尝试从 USIM EF_MSISDN (6F40) 读取本机号码（若卡内预置）
         val msisdn = readMsisdnFromEfMsisdn(ch)
         if (!msisdn.isNullOrBlank()) {
-            log("✅ 从 EF_MSISDN (6F40) 读取到本机号码: $msisdn")
+            log("✅ 从 EF_MSISDN (6F40) 读取到本机号码（号码省略）")
         } else {
             log("ℹ️ EF_MSISDN (6F40) 未预置本机号码")
         }
@@ -281,7 +281,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         if (lociRaw != null && lociRaw.size >= 11) {
             val lociPlmn = decodePlmnBcd(lociRaw, 4)
             val updStatus = lociRaw[10].toInt() and 0xFF
-            log("发送前 EF_LOCI : ${HexUtils.bytesToHex(lociRaw)} (PLMN=$lociPlmn, status=$updStatus)")
+            log("发送前 EF_LOCI : 已读取 (PLMN=$lociPlmn, status=$updStatus)")
         } else {
             log("发送前 EF_LOCI : (未读到或不支持)")
         }
@@ -297,7 +297,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
             plmnBytes[0], plmnBytes[1], plmnBytes[2],
             0x00, 0x01
         )
-        log("构造 ENVELOPE APDU (${envelopeApdu.size}B): ${HexUtils.bytesToHex(envelopeApdu)}")
+        log("构造 ENVELOPE APDU (${envelopeApdu.size}B)")
 
         // 3. 尝试方式 A：通过 Basic Channel (Channel 0) 发送（规范要求）
         val sess = session
@@ -312,7 +312,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
                     log("✅ 成功打开 Basic Channel (Channel 0)！")
                     val resp = basicCh.transmit(envelopeApdu)
                     val sw = HexUtils.getStatusWord(resp)
-                    log("<<< Basic Channel 响应: SW=$sw, raw=${HexUtils.bytesToHex(resp)}")
+                    log("<<< Basic Channel 响应: SW=$sw（响应内容省略）")
                     tryFetchIfProactive(basicCh, sw, "Basic Channel", log)
                 }
             } catch (e: SecurityException) {
@@ -329,7 +329,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         try {
             val resp = ch.transmit(envelopeApdu)
             val sw = HexUtils.getStatusWord(resp)
-            log("<<< 逻辑通道响应: SW=$sw, raw=${HexUtils.bytesToHex(resp)}")
+            log("<<< 逻辑通道响应: SW=$sw（响应内容省略）")
             tryFetchIfProactive(ch, sw, "逻辑通道", log)
         } catch (e: SecurityException) {
             log("⚠️ 逻辑通道发送 ENVELOPE 被 OMAPI 拦截 (SecurityException): ${e.message}")
@@ -358,7 +358,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
                 val fetchApdu = byteArrayOf(0x80.toByte(), 0x12, 0x00, 0x00, fetchLen.toByte())
                 val fetchResp = ch.transmit(fetchApdu)
                 val fetchSw = HexUtils.getStatusWord(fetchResp)
-                log("<<< FETCH 响应: SW=$fetchSw, raw=${HexUtils.bytesToHex(fetchResp)}")
+                log("<<< FETCH 响应: SW=$fetchSw（响应内容省略）")
             } catch (e: Throwable) {
                 log("⚠️ FETCH 异常 (${e.javaClass.simpleName}): ${e.message}")
             }

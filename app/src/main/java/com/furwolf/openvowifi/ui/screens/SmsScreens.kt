@@ -30,9 +30,9 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MarkChatRead
 import androidx.compose.material.icons.rounded.Person
@@ -320,7 +320,7 @@ private fun ConversationCard(
                         ) {
                             Text(
                                 text = if (conv.unreadCount > 99) "99+" else conv.unreadCount.toString(),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onError,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -403,7 +403,7 @@ fun SmsChatScreen(
                     Icon(
                         imageVector = Icons.Rounded.Call,
                         contentDescription = "回拨电话",
-                        tint = Color(0xFF198754)
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
                 IconButton(onClick = { showDeleteConfirm = true }) {
@@ -594,7 +594,9 @@ private fun ChatBubbleItem(
                 val (icon, label, tint) = when (msg.status) {
                     SmsRepository.STATUS_SENDING -> Triple(Icons.Rounded.Schedule, "发送中", MaterialTheme.colorScheme.onSurfaceVariant)
                     SmsRepository.STATUS_ACCEPTED -> Triple(Icons.Rounded.Check, "已提交", MaterialTheme.colorScheme.onSurfaceVariant)
-                    SmsRepository.STATUS_DELIVERED -> Triple(Icons.Rounded.DoneAll, "已送达", Color(0xFF198754))
+                    SmsRepository.STATUS_DELIVERED -> Triple(
+                        Icons.Rounded.CheckCircleOutline, "短信中心已确认", MaterialTheme.colorScheme.primary
+                    )
                     SmsRepository.STATUS_FAILED -> Triple(Icons.Rounded.ErrorOutline, "发送失败", MaterialTheme.colorScheme.error)
                     else -> Triple(Icons.Rounded.Check, msg.status, MaterialTheme.colorScheme.onSurfaceVariant)
                 }

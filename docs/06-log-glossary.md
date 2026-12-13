@@ -1,7 +1,7 @@
-# 日志代号速查表（全部对过规范原文）
+# 日志代号速查表
 
 应用日志里每个"天书代号"的规范出处与含义。核对版本：
-TS 24.011 V16.10.0（k00）、TS 31.102 V17.0.0（k00）、RFC 4187/5448/7296/3947/7383。
+TS 24.011 V20.0.0（`24011-k00`）、TS 31.102（`31102-k00`）、RFC 4187/5448/7296/7383。
 
 ## 1. SIM / USIM 层
 
@@ -59,11 +59,11 @@ TS 24.011 V16.10.0（k00）、TS 31.102 V17.0.0（k00）、RFC 4187/5448/7296/39
 
 | 代号 | 含义 | 出处 |
 |---|---|---|
-| Notify `17 INVALID_KE_PAYLOAD` + `data=0002` | 服务端拒绝当前 DH 组、**data 字段=它要求的组号**（2=1024-bit MODP）。Vodafone UK ePDG 只收组 2 | RFC 7296 |
-| Notify `16388/16389` | NAT_DETECTION_SOURCE_IP / DESTINATION_IP | RFC 3947 |
+| Notify `17 INVALID_KE_PAYLOAD` + `data=0002` | 服务端拒绝当前 DH 组、**data 字段=它要求的组号**（2=1024-bit MODP）。真机在该次 Vodafone UK 会话收到组 2 要求 | RFC 7296 |
+| Notify `16388/16389` | NAT_DETECTION_SOURCE_IP / DESTINATION_IP | RFC 7296 §2.23 |
 | Notify `16430` | 支持 IKE 报文分片 | RFC 7383 |
 | DH 2 / 14 | 1024 / 2048-bit MODP | RFC 7296 |
-| src/dst NAT 都不匹配 → 转 UDP 4500 | NAT-T 标准流程；4500 上 ESP 包前有 4 字节 non-ESP marker | RFC 3947 |
+| src/dst NAT 都不匹配 → 转 UDP 4500 | NAT-T；UDP 4500 上 **IKE** 消息带 4 字节全零 Non-ESP Marker，UDP 封装的 **ESP** 从 SPI 开始 | RFC 7296 §2.23 / RFC 3948 |
 | `SK_ei/SK_ai` | IKE SA 的加密/完整性方向钥 | RFC 7296 |
 | Child ESP `ESP-AES-CBC-256/HMAC-SHA256-128` | 内层业务隧道套件 | RFC 7296 |
 | SPI in/out | 入/出方向 ESP 安全参数索引 | RFC 4303 |
@@ -81,12 +81,12 @@ TS 24.011 V16.10.0（k00）、TS 31.102 V17.0.0（k00）、RFC 4187/5448/7296/39
 | OPTIONS | P-CSCF 保活探测 | RFC 3261 |
 | Service-Route / 注册有效期 3590s | 200 OK 下发的路由集与 TTL | RFC 3608 |
 
-## 5. RP / SMS 层（TS 24.011 §9.4.10 原文核对）
+## 5. RP / SMS 层（TS 24.011 §8.2.3、§8.2.5.4、附录 E）
 
 | 代号 | 含义（规范原文翻译） |
 |---|---|
-| RP-MR | RP 消息参考号（重发计数用） |
-| RP-DATA / RP-ACK / RP-ERROR | 提交 / 确认 / 失败回报 |
+| RP-MR | RP 消息参考号，关联 `RP-DATA` 与它的确认或错误回应 |
+| RP-DATA / RP-ACK / RP-ERROR | 提交 / 中继层确认（不等于收件手机送达） / 失败回报 |
 | cause 1 | 号码未分配（Unassigned number） |
 | cause 8 | **运营商确定的禁止**——网络/服务商禁止该用户发 MO 短信 |
 | cause 10 | 呼叫禁止类（对被叫方向的禁止） |
@@ -95,6 +95,7 @@ TS 24.011 V16.10.0（k00）、TS 31.102 V17.0.0（k00）、RFC 4187/5448/7296/39
 | **cause 28** | **"Unidentified subscriber"——该用户未在 PLMN 注册（IMSI 不被知晓）**。注意与 30 区分 |
 | cause 30 | "Unknown subscriber"——HLR 里查无此用户（IMSI 或号码未分配给用户） |
 | cause 22 | 存储满（收方向） |
+| cause 96 | `Invalid mandatory information`：必需信息无效，例如短信正文已截短 |
 
 > **本项目实测**：`202` 后收到 `RP-ERROR cause=28`，说明 SIP 请求获接受、短信中继提交随后失败。充值前后的结果还伴随 SMSC 变化；标准没有把 cause 28 定义为余额不足。见[排障文档症状 4](03-troubleshooting.md)及[费率与对账](07-voxi-billing.md)。
 
@@ -105,5 +106,5 @@ TS 24.011 V16.10.0（k00）、TS 31.102 V17.0.0（k00）、RFC 4187/5448/7296/39
 | AMR-NB 8kHz / AMR-WB 16kHz | 窄带/宽带自适应多速率编码 | RFC 4867 |
 | PT=96 / DTMF=98 | RTP 载荷类型（动态协商）/ telephone-event | RFC 3551 |
 | `octet-align=false` | 带宽高效模式（AMR 不按字节对齐） | RFC 4867 |
-| 收包 / 乱序重排 / 丢包补帧(PLC) / 溢出追帧 | JitterBuffer 统计：PLC=丢包隐藏帧数，占比高=链路丢包多 | 实现侧 |
+| 收包 / 乱序重排 / 丢包补帧(PLC) / 溢出追帧 | JitterBuffer 统计：PLC=丢包隐藏帧数，是本地缓冲补偿观察值，不直接等于链路丢包率 | 实现侧 |
 | 43868 / 43869 | RTP / RTCP 端口对（RTCP=RTP+1） | RFC 3550 |

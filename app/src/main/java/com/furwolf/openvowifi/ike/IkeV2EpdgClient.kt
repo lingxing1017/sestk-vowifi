@@ -142,8 +142,23 @@ class IkeV2EpdgClient {
         val remoteAddr: InetAddress = try {
             val all = InetAddress.getAllByName(epdgHost)
             log("DNS 解析成功 (${all.size} 条): ${all.joinToString { it.hostAddress ?: "?" }}")
-            // 优先选 IPv4，若仅返回 IPv6 则用 IPv6
-            all.firstOrNull { it is Inet4Address } ?: all[0]
+            // 198.18.0.0/15 fake-ip 处理：真实用户踩过本机代理 TUN 的 fake-ip DNS
+            // 把 ePDG FQDN 解析进保留段导致 IKE/UDP 全部超时。
+            // 有真实地址则优先真实地址（不硬失败）；仅剩 fake-ip 时保留并给出明确提示。
+            val fake = IkeAddressPolicy.fakeIpAddresses(all.toList())
+            if (fake.isNotEmpty()) {
+                log("⚠️ DNS 结果包含 ${IkeAddressPolicy.FAKE_IP_RANGE} fake-ip 地址: ${fake.joinToString { it.hostAddress ?: "?" }}")
+                log("   （常见于本机代理 TUN 的 fake-ip DNS 模式，IKE/UDP 无法经该隧道转发）")
+                val real = all.filterNot { IkeAddressPolicy.isFakeIp19818(it) }
+                if (real.isNotEmpty()) {
+                    log("   已优先选用真实地址，fake-ip 仅作后备")
+                } else {
+                    log("   ⚠️ 本域名当前全部解析为 fake-ip，若建链超时请为 ePDG 域名关闭 fake-ip / 改用真实 DNS 后重试")
+                }
+            }
+            val ordered = IkeAddressPolicy.preferRealAddresses(all.toList())
+            // 优先选真实 IPv4，其次真实 IPv6，最后 fake-ip
+            ordered.firstOrNull { it is Inet4Address } ?: ordered.firstOrNull() ?: all[0]
         } catch (e: Throwable) {
             val msg = "DNS 解析失败 ($epdgHost): ${e.javaClass.simpleName}: ${e.message}"
             log("❌ $msg")
@@ -232,6 +247,7 @@ class IkeV2EpdgClient {
             // =================================================================
             var dhPair: IkeCrypto.DhKeyPair
             var realMessage1: ByteArray
+            var realMessage2: ByteArray // RFC 7296 §2.15: ResponderSignedOctets 的起始字节（原始响应，不含 Non-ESP 标记）
             var initRespPayloads: List<Payload>
             var usePort4500 = true
 
@@ -298,10 +314,20 @@ class IkeV2EpdgClient {
                     return AttemptOutcome(EpdgResult(false, failureReason = "IKE_SA_INIT 响应长度异常: ${respRaw.size}"))
                 }
 
-                spiR = respRaw.copyOfRange(8, 16)
-                val firstPl = respRaw[16].toInt() and 0xFF
-                initRespPayloads = parsePayloads(firstPl, respRaw, 28, respRaw.size)
-                log("<<< 收到 IKE_SA_INIT 响应 (${respRaw.size}B), SPIr=${HexUtils.bytesToHex(spiR)}, 载荷=${initRespPayloads.map { payloadName(it.type) }}")
+                // 关联性门卫：按 IKE Length 截断，并校验版本/响应标志/Exchange/MessageID/SPIi。
+                // 只有真正对应当前 SA_INIT 请求的响应才允许进入密钥派生。
+                val resp = IkeMessageGuard.trimToIkeLength(respRaw)
+                    ?: return AttemptOutcome(EpdgResult(false, failureReason = "IKE_SA_INIT 响应长度字段非法: ${respRaw.size}B"))
+                if (!IkeMessageGuard.isAssociatedResponse(resp, spiI, null, EXCH_IKE_SA_INIT, 0)) {
+                    log("⚠️ 丢弃关联性校验失败的 IKE_SA_INIT 响应（版本/标志/MessageID/SPI 不匹配），重新发起...")
+                    continue
+                }
+                realMessage2 = resp
+
+                spiR = resp.copyOfRange(8, 16)
+                val firstPl = resp[16].toInt() and 0xFF
+                initRespPayloads = parsePayloads(firstPl, resp, 28, resp.size)
+                log("<<< 收到 IKE_SA_INIT 响应 (${resp.size}B), SPIr=${HexUtils.bytesToHex(spiR)}, 载荷=${initRespPayloads.map { payloadName(it.type) }}")
 
                 val notifies = initRespPayloads.filter { it.type == PL_NOTIFY }.map { parseNotify(it.body) }
                 for (n in notifies) {
@@ -391,11 +417,29 @@ class IkeV2EpdgClient {
             // =================================================================
             var msk: ByteArray? = null
             var sentFinalAuth = false
+            var responderAuthVerified = false
+            // RFC 7296 §2.15: IDr' 取自首个 IKE_AUTH 响应（报文 4）中的 IDr 载荷（去通用头）
+            var idrPrimeBody: ByteArray? = null
             var loopCount = 0
 
             while (loopCount < 8) {
                 loopCount++
                 log("<<< 收到 IKE_AUTH #$msgId 响应载荷: ${respPayloads.map { payloadName(it.type) }}")
+
+                // 首个 IKE_AUTH 响应（报文 4）：捕获响应方 IDr'，供末轮 ResponderSignedOctets 使用
+                if (msgId == 1 && idrPrimeBody == null) {
+                    respPayloads.firstOrNull { it.type == PL_IDR }?.let { idrPl ->
+                        idrPrimeBody = idrPl.body
+                    }
+                    if (eapOnlyNotify) {
+                        val earlyAuth = respPayloads.firstOrNull { it.type == PL_AUTH }
+                        if (earlyAuth != null) {
+                            // RFC 5998 §3: 响应方若不接受 EAP-only 会在报文 4 附带签名 AUTH；
+                            // 本端无 PKI 信任锚无法验签，不在此处失败，改以末轮 MSK AUTH 绑定为准。
+                            log("    ⚠️ 已请求 EAP_ONLY(16417) 但服务端首轮仍返回 AUTH(method=${IkeAuthCrypto.authMethod(earlyAuth.body)})，本端无法验签，以末轮 MSK AUTH 绑定校验为准")
+                        }
+                    }
+                }
 
                 // 打印服务端 IDr 和 X.509 证书（方便确认连对了运营商 ePDG）
                 respPayloads.firstOrNull { it.type == PL_IDR }?.let { idrPl ->
@@ -412,10 +456,85 @@ class IkeV2EpdgClient {
                     log("    Notify: ${notifyName(n.type)} (${n.type}), data=${HexUtils.bytesToHex(n.data)}")
                 }
 
-                // 如果已经发送最终 AUTH 且收到 CP / SA，直接胜利！
+                // ===== 末轮 AUTH 绑定校验（RFC 7296 §2.15/§2.16 + RFC 5998 §3）=====
+                // 我方已发出 MSK AUTH 后，服务端末轮响应必须携带 AUTH 且通过 MSK 绑定校验；
+                // 未通过前任何 CP/SA 都不得视为建链成功（此时对端尚未被认证）。
+                // 注：本版无 X.509 信任锚，属明确边界——服务端身份仅由 EAP-MSK AUTH 绑定证明，
+                // 不做证书链验证（RFC 5998 §3 的签名 AUTH 路径不在本版支持范围内）。
+                if (sentFinalAuth && !responderAuthVerified) {
+                    val authPl = respPayloads.firstOrNull { it.type == PL_AUTH }
+                    val validMsk = msk
+                    val verifyResult: IkeAuthCrypto.AuthVerifyResult = when {
+                        authPl == null -> {
+                            // 缺 AUTH 时优先按致命 Notify 解读，避免把真实拒绝误报为“缺 AUTH”
+                            val fatal = notifies.firstOrNull { it.type in 1..16383 }
+                            if (fatal != null) {
+                                IkeAuthCrypto.AuthVerifyResult(
+                                    false,
+                                    "服务端在末轮返回错误: ${notifyName(fatal.type)} (${fatal.type})"
+                                )
+                            } else {
+                                IkeAuthCrypto.AuthVerifyResult(
+                                    false,
+                                    "服务端末轮响应缺少 AUTH 载荷（RFC 7296 §2.16 要求 EAP 成功后双向 AUTH）"
+                                )
+                            }
+                        }
+                        validMsk == null -> IkeAuthCrypto.AuthVerifyResult(false, "末轮 AUTH 校验时 MSK 缺失")
+                        idrPrimeBody == null -> IkeAuthCrypto.AuthVerifyResult(
+                            false,
+                            "首个 IKE_AUTH 响应缺少 IDr，无法计算 ResponderSignedOctets"
+                        )
+                        else -> IkeAuthCrypto.verifyResponderSharedKeyAuth(
+                            authBody = authPl.body,
+                            prfId = suite.prfId,
+                            msk = validMsk,
+                            realMessage2 = realMessage2,
+                            ni = ni,
+                            idrBody = idrPrimeBody!!,
+                            skPr = ikeKeys.skPr
+                        )
+                    }
+                    if (!verifyResult.verified) {
+                        val reason = "服务端 AUTH 绑定校验失败: ${verifyResult.failureReason}"
+                        log("❌ $reason")
+                        return AttemptOutcome(
+                            EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = reason)
+                        )
+                    }
+                    responderAuthVerified = true
+                    log("    ✅ 服务端末轮 AUTH (Shared Key MIC=2) 与 MSK 绑定校验通过（恒时比较）")
+                }
+
+                // 检查致命错误 Notify（在成功判定之前，认证后收到错误 Notify 不得误报成功）
+                val errNotify = notifies.firstOrNull { it.type in 1..16383 }
+                if (errNotify != null && respPayloads.none { it.type == PL_EAP }) {
+                    val reason = "ePDG 拒绝 IKE_AUTH: ${notifyName(errNotify.type)} (${errNotify.type})"
+                    log("❌ $reason")
+                    return AttemptOutcome(
+                        result = EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = reason),
+                        rejectedAtAuth1 = (msgId == 1 && errNotify.type == N_AUTHENTICATION_FAILED)
+                    )
+                }
+
+                // 只有响应方 AUTH 验证通过、且 CP(IMS 配置) 与 SAr2(Child SA) 齐备才判定建链成功。
+                // 本项目目的就是获取 IMS 内网 IP/P-CSCF 并建 ESP 隧道，VOXI 实测末轮为
+                // [AUTH,CP,SA,TSi,TSr]，缺一即失败（不再把缺 Child SA/CP 的响应显示成成功）。
                 val cpPl = respPayloads.firstOrNull { it.type == PL_CP }
                 val sar2Pl = respPayloads.firstOrNull { it.type == PL_SA }
-                if (cpPl != null || (sentFinalAuth && sar2Pl != null)) {
+                if (!responderAuthVerified && (cpPl != null || sar2Pl != null)) {
+                    log("    ⚠️ 认证未完成（AUTH 绑定未通过），忽略本轮 CP/SA 载荷，继续等待 EAP/末轮 AUTH")
+                }
+                if (responderAuthVerified && (cpPl == null || sar2Pl == null)) {
+                    val missing = buildList {
+                        if (cpPl == null) add("CP")
+                        if (sar2Pl == null) add("SA")
+                    }.joinToString("+")
+                    val reason = "末轮响应缺少 $missing 载荷，未完成 IMS 配置/Child SA 协商: ${respPayloads.map { payloadName(it.type) }}"
+                    log("❌ $reason")
+                    return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = reason))
+                }
+                if (responderAuthVerified && cpPl != null && sar2Pl != null) {
                     log("\n🎉🎉🎉 IKE_AUTH 全部完成！ePDG 隧道建立成功！")
                     val baseResult = parseFinalSuccess(
                         cpBody = cpPl?.body,
@@ -473,29 +592,36 @@ class IkeV2EpdgClient {
                     return AttemptOutcome(baseResult)
                 }
 
-                // 检查致命错误 Notify
-                val errNotify = notifies.firstOrNull { it.type in 1..16383 }
-                if (errNotify != null && respPayloads.none { it.type == PL_EAP }) {
-                    val reason = "ePDG 拒绝 IKE_AUTH: ${notifyName(errNotify.type)} (${errNotify.type})"
-                    log("❌ $reason")
-                    return AttemptOutcome(
-                        result = EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = reason),
-                        rejectedAtAuth1 = (msgId == 1 && errNotify.type == N_AUTHENTICATION_FAILED)
-                    )
-                }
-
                 // 处理 EAP 载荷
                 val eapPl = respPayloads.firstOrNull { it.type == PL_EAP }
                     ?: return AttemptOutcome(
                         EpdgResult(
                             false,
                             negotiatedIkeSuite = suite.toString(),
-                            failureReason = "IKE_AUTH 响应既无 EAP 也无 CP 载荷: ${respPayloads.map { payloadName(it.type) }}"
+                            failureReason = "IKE_AUTH 响应无可处理的 EAP/完成载荷: ${respPayloads.map { payloadName(it.type) }}"
                         )
                     )
 
                 val eap = EapAkaCrypto.parseEap(eapPl.body)
                 log("    EAP 报文: code=${eap.code} (1=Req,3=Succ,4=Fail), id=${eap.identifier}, type=${eap.type} (23=AKA,50=AKA'), subtype=${eap.subtype}")
+
+                // RFC 5998 §3/§4: EAP-only 需要互鉴权 + 密钥生成方法；本端仅实现 EAP-AKA(23)/EAP-AKA'(50)，
+                // 其他 EAP 方法（TLS/SIM/PEAP 等）无法提供本端可校验的 MSK AUTH 绑定，必须立即中止。
+                if (eap.code == EapAkaCrypto.EAP_CODE_REQUEST &&
+                    eap.type != EapAkaCrypto.EAP_TYPE_IDENTITY &&
+                    eap.type !in IkeAuthCrypto.SUPPORTED_EAP_TYPES
+                ) {
+                    val reason = "ePDG 提议的 EAP 方法 type=${eap.type} 非 EAP-AKA(23)/EAP-AKA'(50)，按 RFC 5998 无法建立 MSK AUTH 绑定，中止"
+                    log("❌ $reason")
+                    return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = reason))
+                }
+
+                // 已发出最终 AUTH 后不应再收到 EAP 载荷（EAP 会话已以 EAP-Success 结束）
+                if (sentFinalAuth && eap.code == EapAkaCrypto.EAP_CODE_REQUEST) {
+                    val reason = "已发送最终 AUTH 后仍收到 EAP-Request（协议状态异常）"
+                    log("❌ $reason")
+                    return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = reason))
+                }
 
                 when (eap.code) {
                     EapAkaCrypto.EAP_CODE_FAILURE -> {
@@ -509,23 +635,20 @@ class IkeV2EpdgClient {
                             ?: return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = "收到 EAP-Success 但尚未生成 MSK"))
                         log("✅ 收到 EAP-Success！正在用 MSK 计算最终 IKE AUTH 载荷...")
 
-                        // RFC 7296 Section 2.15 & 2.16:
-                        // InitiatorSignedOctets = RealMessage1 | Nr | prf(SK_pi, IDi')
-                        val prfIdi = IkeCrypto.prf(suite.prfId, ikeKeys.skPi, idiBody)
-                        val signedOctets = ByteArray(realMessage1.size + nr.size + prfIdi.size)
-                        System.arraycopy(realMessage1, 0, signedOctets, 0, realMessage1.size)
-                        System.arraycopy(nr, 0, signedOctets, realMessage1.size, nr.size)
-                        System.arraycopy(prfIdi, 0, signedOctets, realMessage1.size + nr.size, prfIdi.size)
-
-                        val authKey = IkeCrypto.prf(
-                            suite.prfId,
-                            validMsk,
-                            "Key Pad for IKEv2".toByteArray(Charsets.US_ASCII)
+                        // RFC 7296 §2.15/§2.16 + RFC 5998 §3:
+                        // AUTH(method=2) = prf(prf(MSK, "Key Pad for IKEv2"),
+                        //                     RealMessage1 | Nr | prf(SK_pi, IDi'))
+                        val authBody = IkeAuthCrypto.buildSharedKeyAuthBody(
+                            prfId = suite.prfId,
+                            msk = validMsk,
+                            signedOctets = IkeAuthCrypto.initiatorSignedOctets(
+                                realMessage1 = realMessage1,
+                                nr = nr,
+                                idiBody = idiBody,
+                                prfId = suite.prfId,
+                                skPi = ikeKeys.skPi
+                            )
                         )
-                        val authMac = IkeCrypto.prf(suite.prfId, authKey, signedOctets)
-                        val authBody = ByteArray(4 + authMac.size)
-                        authBody[0] = 2 // Shared Key Message Integrity Code
-                        System.arraycopy(authMac, 0, authBody, 4, authMac.size)
 
                         sentFinalAuth = true
                         msgId++
@@ -558,9 +681,8 @@ class IkeV2EpdgClient {
                                 if (rand == null || autn == null) {
                                     return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = "AKA-Challenge 缺少 AT_RAND 或 AT_AUTN"))
                                 }
-                                log("    收到真实 ${if (eap.type == 50) "EAP-AKA'" else "EAP-AKA"} 挑战:")
-                                log("      RAND = ${HexUtils.bytesToHex(rand)}")
-                                log("      AUTN = ${HexUtils.bytesToHex(autn)}")
+                                // 隐私要求：RAND/AUTN/AUTS/密钥一律不落日志，只记录尺寸
+                                log("    收到真实 ${if (eap.type == 50) "EAP-AKA'" else "EAP-AKA"} 挑战 (RAND ${rand.size}B / AUTN ${autn.size}B，内容不入日志)")
                                 log("    -> 调用 OMAPI USIM 执行硬件 AUTHENTICATE...")
 
                                 when (val akaRes = usimClient.authenticateAka(rand, autn, log)) {
@@ -569,7 +691,7 @@ class IkeV2EpdgClient {
                                         EapAkaCrypto.buildAkaSyncFailureResponse(eap.identifier, eap.type, akaRes.auts)
                                     }
                                     is AkaAuthResult.Error -> {
-                                        val reason = "OMAPI USIM 鉴权失败: ${akaRes.message} (${akaRes.rawHex})"
+                                        val reason = "OMAPI USIM 鉴权失败: ${akaRes.message}"
                                         log("❌ $reason")
                                         return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = reason))
                                     }
@@ -583,8 +705,19 @@ class IkeV2EpdgClient {
                                             EapAkaCrypto.deriveEapAkaKeys(identity, akaRes.ck, akaRes.ik)
                                         }
 
-                                        val macOk = EapAkaCrypto.verifyAtMac(eap, keys)
-                                        log("      服务端 AT_MAC 校验: ${if (macOk) "✅ 通过" else "⚠️ 不匹配 (可能 NAI 前缀/身份与服务端预期不一致，仍继续发送响应测试)"}")
+                                        // RFC 4187 §10.15: AKA-Challenge 的 AT_MAC 必须存在且匹配（恒时校验）。
+                                        // 失败即视为服务端未持有与该身份对应的 AKA 密钥或存在中间人，直接中止。
+                                        if (!EapAkaCrypto.hasValidAtMac(eap)) {
+                                            val reason = "AKA-Challenge 缺少合法的 AT_MAC (RFC 4187 §10.15 强制存在)"
+                                            log("❌ $reason")
+                                            return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = reason))
+                                        }
+                                        if (!EapAkaCrypto.verifyAtMac(eap, keys)) {
+                                            val reason = "AKA-Challenge AT_MAC 校验失败（恒时比较不匹配；可能是身份/NAI 与服务端密钥派生预期不一致或存在中间人）"
+                                            log("❌ $reason")
+                                            return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = reason))
+                                        }
+                                        log("      服务端 AT_MAC 校验: ✅ 通过 (恒时比较)")
                                         msk = keys.msk
 
                                         EapAkaCrypto.buildAkaChallengeResponse(
@@ -637,7 +770,17 @@ class IkeV2EpdgClient {
     }
 
     /**
-     * 发送加密 IKE 报文并接收响应（自动支持 RFC 7383 SKF 分片重组）
+     * 发送加密 IKE 报文并接收响应（自动支持 RFC 7383 SKF 分片重组）。
+     *
+     * 加密阶段仅接受“正确关联且加密/完整性校验通过”的响应：
+     *  - IKE Length 字段与实际字节一致、版本 2.0、R=1/I=0、Exchange 与 MessageID 匹配、
+     *    SPIi/SPIr 精确匹配本 IKE SA；
+     *  - SK/SKF 载荷长度字段与报文一致，解密/ICV 失败的报文按无效丢弃并继续等待
+     *    （不中断建链、不输出密钥相关数据）；
+     *  - SKF 分片编号/总数需合法且一致，重复分片不覆盖既有值；
+     *  - 非法长度字段/截断报文直接丢弃；
+     *  - 任何明文载荷（含纯 Notify 错误响应）一律丢弃：IKE SA 已建立，该阶段错误必须
+     *    在 SK 内加密携带（RFC 7296 §2.21.2），明文报文绝不进入协议状态机。
      */
     private fun sendEncryptedAndReceive(
         socket: DatagramSocket,
@@ -668,6 +811,8 @@ class IkeV2EpdgClient {
         val fragMap = mutableMapOf<Int, ByteArray>()
         var totalFrags = -1
         var firstInnerFromFrag1 = PL_NONE
+        var loggedCryptoDrop = false
+        var loggedPlaintextDrop = false
 
         for (retry in 1..2) {
             socket.send(DatagramPacket(wireBytes, wireBytes.size, remoteAddr, port))
@@ -681,41 +826,72 @@ class IkeV2EpdgClient {
                     break
                 }
                 val unwrapped = unwrapUdpWire(buf.copyOfRange(0, dp.length), addNonEspMarker)
-                if (unwrapped.size < 28) continue
-                val ikeLen = readInt32(unwrapped, 24)
-                val raw = if (ikeLen in 28..unwrapped.size) unwrapped.copyOfRange(0, ikeLen) else unwrapped
-                val respMsgId = readInt32(raw, 20)
-                if (respMsgId != messageId) continue
+
+                // ① 长度与关联性门卫（失败报文直接丢弃，继续等待真实响应）
+                val raw = IkeMessageGuard.trimToIkeLength(unwrapped) ?: continue
+                if (!IkeMessageGuard.isAssociatedResponse(
+                        raw, spiI, spiR, exchangeType, messageId
+                    )
+                ) {
+                    continue
+                }
 
                 val nextPl = raw[16].toInt() and 0xFF
                 if (nextPl == PL_SK) {
+                    if (raw.size < 32 || !IkeMessageGuard.skPayloadLengthMatches(raw)) continue
                     val innerFirst = raw[28].toInt() and 0xFF
-                    val plain = IkeCrypto.decryptSkOrSkfPayload(keys, raw, 32)
+                    val plain = try {
+                        IkeCrypto.decryptSkOrSkfPayload(keys, raw, 32)
+                    } catch (e: Throwable) {
+                        if (!loggedCryptoDrop) {
+                            loggedCryptoDrop = true
+                            log("    ⚠️ 丢弃加密/完整性校验失败的 IKE 响应 (msgId=$messageId, ${e.javaClass.simpleName})，继续等待")
+                        }
+                        continue
+                    }
                     return parsePayloads(innerFirst, plain, 0, plain.size)
                 } else if (nextPl == PL_SKF) {
                     // RFC 7383 IKEv2 分片重组
                     if (raw.size < 36) continue
+                    if (!IkeMessageGuard.skPayloadLengthMatches(raw)) continue
+                    val fragHeader = IkeMessageGuard.parseSkfFragmentHeader(raw) ?: continue
+                    val (fragNum, total) = fragHeader
+                    if (totalFrags >= 0 && total != totalFrags) continue // 分片总数前后不一致
                     val innerFirst = raw[28].toInt() and 0xFF
-                    val fragNum = readUInt16(raw, 32)
-                    val total = readUInt16(raw, 34)
-                    val plainFrag = IkeCrypto.decryptSkOrSkfPayload(keys, raw, 36)
-                    log("    收到 IKEv2 分片 (SKF) $fragNum/$total (${plainFrag.size}B 明文)")
-                    fragMap[fragNum] = plainFrag
+                    val plainFrag = try {
+                        IkeCrypto.decryptSkOrSkfPayload(keys, raw, 36)
+                    } catch (e: Throwable) {
+                        if (!loggedCryptoDrop) {
+                            loggedCryptoDrop = true
+                            log("    ⚠️ 丢弃加密/完整性校验失败的 IKE 分片 (msgId=$messageId, frag=$fragNum, ${e.javaClass.simpleName})，继续等待")
+                        }
+                        continue
+                    }
+                    if (fragMap[fragNum] == null) { // 重复/重放分片不覆盖首个有效值
+                        fragMap[fragNum] = plainFrag
+                    }
                     totalFrags = total
                     if (fragNum == 1) firstInnerFromFrag1 = innerFirst
 
-                    if (totalFrags > 0 && fragMap.size == totalFrags) {
+                    if (totalFrags > 0 && (1..totalFrags).all { fragMap[it] != null }) {
                         val combined = ByteArrayOutputStream()
                         for (i in 1..totalFrags) {
-                            combined.write(fragMap[i] ?: ByteArray(0))
+                            combined.write(fragMap[i])
                         }
                         val fullPlain = combined.toByteArray()
                         log("    ✅ IKEv2 分片重组完成 (共 $totalFrags 片, ${fullPlain.size}B)")
                         return parsePayloads(firstInnerFromFrag1, fullPlain, 0, fullPlain.size)
                     }
                 } else {
-                    // 极少数情况服务端返回明文 Notify
-                    return parsePayloads(nextPl, raw, 28, raw.size)
+                    // 加密阶段一律忽略明文载荷（含纯 Notify 错误响应）：
+                    // IKE SA 已建立（密钥已派生），按 RFC 7296 §2.21.2 该阶段错误必须在 SK 内携带；
+                    // 未认证明文报文一律丢弃并继续等待真实 SK/SKF 响应，绝不进入协议状态机
+                    // （否则伪造错误 Notify 可触发 NAI 回退/终止建链）。VOXI 实测 IKE_AUTH 响应均为 SK/SKF。
+                    if (!loggedPlaintextDrop) {
+                        loggedPlaintextDrop = true
+                        log("    ⚠️ 丢弃加密阶段收到的明文 IKE 报文 (nextPayload=$nextPl, msgId=$messageId)，等待 SK/SKF")
+                    }
+                    continue
                 }
             }
             if (retry == 1) log("    ↻ 等待响应超时，重发报文 (msgId=$messageId)...")
@@ -734,14 +910,21 @@ class IkeV2EpdgClient {
         val wire = wrapUdpWire(ikePacket, addNonEspMarker)
         for (retry in 1..2) {
             socket.send(DatagramPacket(wire, wire.size, remoteAddr, port))
-            val buf = ByteArray(8192)
-            val dp = DatagramPacket(buf, buf.size)
-            try {
-                socket.receive(dp)
-                return unwrapUdpWire(buf.copyOfRange(0, dp.length), addNonEspMarker)
-            } catch (_: SocketTimeoutException) {
-                if (retry == 1) log("    ↻ UDP :$port 超时，重试一次...")
+            val deadline = System.currentTimeMillis() + 7000
+            while (System.currentTimeMillis() < deadline) {
+                val buf = ByteArray(8192)
+                val dp = DatagramPacket(buf, buf.size)
+                try {
+                    socket.receive(dp)
+                } catch (_: SocketTimeoutException) {
+                    break
+                }
+                val unwrapped = unwrapUdpWire(buf.copyOfRange(0, dp.length), addNonEspMarker)
+                // IKE Length 字段非法的报文（截断/超界）直接丢弃，继续等待
+                val trimmed = IkeMessageGuard.trimToIkeLength(unwrapped) ?: continue
+                return trimmed
             }
+            if (retry == 1) log("    ↻ UDP :$port 超时，重试一次...")
         }
         return null
     }
@@ -1092,11 +1275,12 @@ class IkeV2EpdgClient {
         log: (String) -> Unit
     ): EpdgResult {
         val suite = ikeKeys.suite
-        val ipv4s = mutableListOf<String>()
-        val ipv6s = mutableListOf<String>()
-        val pcscf4s = mutableListOf<String>()
+        // 先收集 InetAddress，统一做 fake-ip(198.18.0.0/15) 提示与真实地址优先排序
+        val ipv4Addrs = mutableListOf<InetAddress>()
+        val ipv6Addrs = mutableListOf<String>()
+        val pcscf4Addrs = mutableListOf<InetAddress>()
         val pcscf6s = mutableListOf<String>()
-        val dns = mutableListOf<String>()
+        val dnsAddrs = mutableListOf<InetAddress>()
         val extras = mutableListOf<String>()
 
         if (cpBody != null && cpBody.size >= 4) {
@@ -1109,16 +1293,16 @@ class IkeV2EpdgClient {
                 pos += 4 + attrLen
 
                 when (attrType) {
-                    CFG_INTERNAL_IP4_ADDRESS -> if (v.size == 4) ipv4s.add(InetAddress.getByAddress(v).hostAddress ?: "")
+                    CFG_INTERNAL_IP4_ADDRESS -> if (v.size == 4) ipv4Addrs.add(InetAddress.getByAddress(v))
                     CFG_INTERNAL_IP4_NETMASK -> if (v.size == 4) extras.add("NETMASK4=${InetAddress.getByAddress(v).hostAddress}")
-                    CFG_INTERNAL_IP4_DNS -> if (v.size == 4) dns.add(InetAddress.getByAddress(v).hostAddress ?: "")
+                    CFG_INTERNAL_IP4_DNS -> if (v.size == 4) dnsAddrs.add(InetAddress.getByAddress(v))
                     CFG_INTERNAL_IP6_ADDRESS -> if (v.size >= 16) {
                         val ip = InetAddress.getByAddress(v.copyOfRange(0, 16)).hostAddress ?: ""
                         val prefix = if (v.size >= 17) "/${v[16].toInt() and 0xFF}" else ""
-                        ipv6s.add("$ip$prefix")
+                        ipv6Addrs.add("$ip$prefix")
                     }
-                    CFG_INTERNAL_IP6_DNS -> if (v.size == 16) dns.add(InetAddress.getByAddress(v).hostAddress ?: "")
-                    CFG_P_CSCF_IP4_ADDRESS -> if (v.size == 4) pcscf4s.add(InetAddress.getByAddress(v).hostAddress ?: "")
+                    CFG_INTERNAL_IP6_DNS -> if (v.size == 16) dnsAddrs.add(InetAddress.getByAddress(v))
+                    CFG_P_CSCF_IP4_ADDRESS -> if (v.size == 4) pcscf4Addrs.add(InetAddress.getByAddress(v))
                     CFG_P_CSCF_IP6_ADDRESS -> if (v.size == 16) pcscf6s.add(InetAddress.getByAddress(v).hostAddress ?: "")
                     else -> {
                         val parsed = when (v.size) {
@@ -1131,6 +1315,18 @@ class IkeV2EpdgClient {
                 }
             }
         }
+
+        // 198.18.0.0/15 fake-ip 明确提示 + 真实地址优先（不硬失败）
+        val allAssigned = ipv4Addrs + pcscf4Addrs + dnsAddrs
+        val fakeCp = IkeAddressPolicy.fakeIpAddresses(allAssigned)
+        if (fakeCp.isNotEmpty()) {
+            log("⚠️ 运营商下发地址中含 ${IkeAddressPolicy.FAKE_IP_RANGE} fake-ip 段: ${fakeCp.joinToString { it.hostAddress ?: "?" }}")
+            log("   （部分网络确以该段作内网寻址；若隧道不通请检查本机代理 DNS/fake-ip 配置）已优先选用真实地址")
+        }
+        val ipv4s = IkeAddressPolicy.preferRealAddresses(ipv4Addrs).mapNotNull { it.hostAddress }
+        val pcscf4s = IkeAddressPolicy.preferRealAddresses(pcscf4Addrs).mapNotNull { it.hostAddress }
+        val dns = IkeAddressPolicy.preferRealAddresses(dnsAddrs).mapNotNull { it.hostAddress }
+        val ipv6s = ipv6Addrs
 
         var childSpiR = ""
         var childSuiteStr = ""
@@ -1229,11 +1425,14 @@ class IkeV2EpdgClient {
     }
 
     private fun maskNaiForLog(nai: String): String {
+        // 隐私要求：IMSI/私人号码不明文落日志，仅保留前缀位与长度
         val at = nai.indexOf('@')
-        if (at <= 9) return nai
+        if (at <= 0) return "(masked)"
         val user = nai.substring(0, at)
         val domain = nai.substring(at)
-        return "${user.take(6)}******${user.takeLast(3)}$domain"
+        if (user.length <= 3) return "***$domain"
+        val masked = user.take(3) + "*".repeat(user.length - 3) + "(" + user.length + "位)"
+        return masked + domain
     }
 
     private fun readUInt16(data: ByteArray, offset: Int): Int =

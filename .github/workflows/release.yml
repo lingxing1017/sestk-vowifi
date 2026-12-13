@@ -60,14 +60,9 @@ jobs:
         with:
           gradle-version: wrapper
 
-      - name: Build unsigned Release APK
+      - name: Test and build unsigned SESTK VoWiFi APK
         shell: bash
-        run: |
-          if [ -x "./gradlew" ]; then
-            ./gradlew :app:assembleRelease -PappVersionName="${{ steps.tag_meta.outputs.version_name }}" --no-daemon
-          else
-            gradle :app:assembleRelease -PappVersionName="${{ steps.tag_meta.outputs.version_name }}" --no-daemon
-          fi
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease -PappVersionName="${{ steps.tag_meta.outputs.version_name }}" --no-daemon
 
       - name: Prepare release artifacts
         id: artifact
@@ -84,9 +79,9 @@ jobs:
           fi
 
           mkdir -p release-artifacts
-          OUT_APK="release-artifacts/OpenVoWiFi-${TAG}-unsigned.apk"
+          OUT_APK="release-artifacts/SESTK-VoWiFi-${TAG}-unsigned.apk"
           cp "${SRC_APK}" "${OUT_APK}"
-          (cd release-artifacts && sha256sum "OpenVoWiFi-${TAG}-unsigned.apk" > "OpenVoWiFi-${TAG}-unsigned.apk.sha256")
+          (cd release-artifacts && sha256sum "SESTK-VoWiFi-${TAG}-unsigned.apk" > "SESTK-VoWiFi-${TAG}-unsigned.apk.sha256")
           ls -lh release-artifacts
 
       - name: Create Draft GitHub Release
@@ -109,10 +104,10 @@ jobs:
           EOF
 
           gh release create "${TAG}" \
-            release-artifacts/OpenVoWiFi-"${TAG}"-unsigned.apk \
-            release-artifacts/OpenVoWiFi-"${TAG}"-unsigned.apk.sha256 \
+            release-artifacts/SESTK-VoWiFi-"${TAG}"-unsigned.apk \
+            release-artifacts/SESTK-VoWiFi-"${TAG}"-unsigned.apk.sha256 \
             --draft \
             "${EXTRA_FLAGS[@]}" \
-            --title "OpenVoWiFi ${TAG}" \
+            --title "SESTK-VoWiFi ${TAG}" \
             --notes-file "${NOTES_FILE}" \
             --generate-notes

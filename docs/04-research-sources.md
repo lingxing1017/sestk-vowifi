@@ -59,14 +59,14 @@
 
 ## 规范一手出处（日志代号核对用）
 
-- **TS 24.011**（RP 层，短信 cause 码表 §9.4.10）：
+- **TS 24.011**（RP 层，短信 cause 码表 §8.2.5.4 与附录 E）：
   https://www.3gpp.org/ftp/Specs/archive/24_series/24.011/
 - **TS 31.102**（USIM 应用，AUTHENTICATE §7.1.2 / 状态字 §7.3，'DB' 成功标签）：
   https://www.3gpp.org/ftp/Specs/archive/31_series/31.102/
 - **RFC 4187** EAP-AKA（type 23、subtype 表 §11）：https://www.rfc-editor.org/rfc/rfc4187
 - **RFC 5448** EAP-AKA'（type 50）：https://www.rfc-editor.org/rfc/rfc5448
 - **RFC 7296** IKEv2（INVALID_KE_PAYLOAD、SA 套件）：https://www.rfc-editor.org/rfc/rfc7296
-- **RFC 3947** NAT-T（Notify 16388/16389、UDP 4500）：https://www.rfc-editor.org/rfc/rfc3947
+- **RFC 7296 §2.23 / RFC 3948** IKEv2 NAT 检测、UDP 4500 及 Non-ESP Marker：https://www.rfc-editor.org/rfc/rfc3948
 - **RFC 7383** IKE 分片（Notify 16430）：https://www.rfc-editor.org/rfc/rfc7383
 - **RFC 3310** AKAv1-MD5（IMS Digest）：https://www.rfc-editor.org/rfc/rfc3310
 - **RFC 3329** Security Agreement（sec-agree）：https://www.rfc-editor.org/rfc/rfc3329

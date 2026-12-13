@@ -1,48 +1,65 @@
 package com.furwolf.openvowifi.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.furwolf.openvowifi.data.VoWiFiConfig
+import com.furwolf.openvowifi.service.VoWiFiForegroundService
+import me.sestk.vowifi.R
 
 @Composable
 fun ConfigScreen(
@@ -54,233 +71,336 @@ fun ConfigScreen(
     onTestEnvelope: (String) -> Unit,
     onRequestNotifPermission: () -> Unit
 ) {
-    var epdg by remember { mutableStateOf(state.config.epdgOverride) }
-    var apn by remember { mutableStateOf(state.config.apn) }
-    var nai by remember { mutableStateOf(state.config.naiOverride) }
-    var smsc by remember { mutableStateOf(state.config.smscOverride) }
-    var envelopePlmn by remember { mutableStateOf("23487") }
+    var config by remember(state.config) { mutableStateOf(state.config) }
+    var envelopePlmn by rememberSaveable { mutableStateOf("23487") }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var showEnvelope by rememberSaveable { mutableStateOf(false) }
+    var showSetup by rememberSaveable { mutableStateOf(false) }
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    val appInfo = rememberInstalledAppInfo()
+    val canRunDiagnostics = state.connState == VoWiFiForegroundService.ConnState.OFFLINE
+    val colors = MaterialTheme.colorScheme
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    fun update(value: VoWiFiConfig) {
+        config = value
+        onUpdateConfig(value, false)
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize().imePadding(),
+        contentAlignment = Alignment.TopCenter
     ) {
-        // Android 13+ 通知权限提醒卡片
-        if (!state.hasNotifPermission) {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = colors.secondaryContainer,
+                contentColor = colors.onSecondaryContainer
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.NotificationsActive,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                    Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "未开启通知权限，后台新短信与语音来电将无法弹窗提醒",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.weight(1f)
+                        text = "连接工作台",
+                        modifier = Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
                     )
-                    Spacer(Modifier.width(8.dp))
-                    FilledTonalButton(onClick = onRequestNotifPermission) {
-                        Text("开启", fontSize = 12.sp)
+                    Text("从读卡授权到连接诊断。", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+
+            if (!state.hasNotifPermission) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.tertiaryContainer,
+                    contentColor = colors.onTertiaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = "开启通知权限，接收后台来电和短信提醒。",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        TextButton(onClick = onRequestNotifPermission) { Text("开启", color = colors.onTertiaryContainer) }
                     }
                 }
             }
-        }
 
-        // 卡片 1：当前 SIM / eSIM 信息
-        SettingsSectionCard(icon = Icons.Rounded.SimCard, title = "当前激活 SIM / eSIM Profile") {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = state.cardInfoText,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(12.dp)
+            SettingsSectionCard(Icons.Rounded.SimCard, "当前 SIM / eSIM") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceContainerLow,
+                    contentColor = colors.onSurface
+                ) {
+                    Text(
+                        text = state.cardInfoText,
+                        modifier = Modifier.padding(12.dp),
+                        fontFamily = if (state.cardInfoText.contains('\n')) FontFamily.Monospace else FontFamily.Default,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                FilledTonalButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onReadCard,
+                    enabled = canRunDiagnostics
+                ) {
+                    Text("读取当前卡")
+                }
+                if (!canRunDiagnostics) {
+                    SettingHint("取消连接或断开后可单独读卡。")
+                }
+                TextButton(onClick = { showSetup = true }) {
+                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("卡侧开通与签名指纹")
+                }
+            }
+
+            SettingsSectionCard(Icons.Rounded.Tune, "连接参数") {
+                SettingHint("通常保留默认值即可，编辑会自动保存。")
+                ParameterField(
+                    value = config.epdgOverride,
+                    onValueChange = { update(config.copy(epdgOverride = it)) },
+                    label = "ePDG 域名 / IP",
+                    hint = state.defaultEpdgHint.ifBlank { "留空时按当前卡推导" },
+                    keyboardType = KeyboardType.Uri
                 )
-            }
-            Spacer(Modifier.height(10.dp))
-            FilledTonalButton(
-                onClick = onReadCard,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.SimCard, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("读取当前卡信息")
-            }
-        }
-
-        // 卡片 2：ePDG 与短信参数
-        SettingsSectionCard(icon = Icons.Rounded.Tune, title = "ePDG 与短信参数（留空自动推导）") {
-            OutlinedTextField(
-                value = epdg,
-                onValueChange = {
-                    epdg = it
-                    onUpdateConfig(VoWiFiConfig(it, apn, nai, smsc), false)
-                },
-                label = { Text("ePDG 域名 / IP") },
-                placeholder = { Text(state.defaultEpdgHint.ifEmpty { "留空按当前卡 MCC/MNC 自动推导" }) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = apn,
-                onValueChange = {
-                    apn = it
-                    onUpdateConfig(VoWiFiConfig(epdg, it, nai, smsc), false)
-                },
-                label = { Text("APN (IDr)") },
-                placeholder = { Text("默认 ims") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = nai,
-                onValueChange = {
-                    nai = it
-                    onUpdateConfig(VoWiFiConfig(epdg, apn, it, smsc), false)
-                },
-                label = { Text("NAI 覆盖（可选）") },
-                placeholder = { Text("留空按 3GPP 标准自动生成") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = smsc,
-                onValueChange = {
-                    smsc = it
-                    onUpdateConfig(VoWiFiConfig(epdg, apn, nai, it), false)
-                },
-                label = { Text("SMSC 短信中心号码") },
-                placeholder = {
-                    val hint = state.learnedSmsc?.let { "已自动获取: $it" } ?: "留空使用卡内 EF_SMSP 或收信自动学习"
-                    Text(hint)
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = { onUpdateConfig(VoWiFiConfig(epdg, apn, nai, smsc), true) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("保存配置")
-            }
-        }
-
-        // 卡片 3：网络与 SIM 诊断
-        SettingsSectionCard(icon = Icons.Rounded.BugReport, title = "诊断工具与后台保活说明") {
-            Text(
-                text = "• 采用纯用户态 ESP 隧道，不占用手机 VPN，不接管系统电话。\n• 长时间锁屏待机建议在系统耗电管理中允许本应用后台运行。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 18.sp
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onTestEpdg,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("测试 ePDG", fontSize = 12.5.sp)
-                }
-                OutlinedButton(
-                    onClick = onRunSimProbe,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("SIM 诊断", fontSize = 12.5.sp)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = "多 IMSI 归属地触发：飞行模式下向卡片模拟上报归属地 PLMN（STK ENVELOPE），用于将多 IMSI 卡从漫游槽位切换回本土主 IMSI。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 17.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = envelopePlmn,
-                    onValueChange = { envelopePlmn = it.filter { ch -> ch.isDigit() }.take(6) },
-                    label = { Text("归属地 PLMN") },
-                    placeholder = { Text("如 23487 / 23415") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
+                ParameterField(
+                    value = config.apn,
+                    onValueChange = { update(config.copy(apn = it)) },
+                    label = "APN (IDr)",
+                    hint = "默认 ims"
                 )
-                OutlinedButton(
-                    onClick = { onTestEnvelope(envelopePlmn) }
+                SettingsDisclosure(
+                    title = "高级参数 · NAI / SMSC",
+                    expanded = showAdvanced,
+                    onToggle = { showAdvanced = !showAdvanced }
+                )
+                if (showAdvanced) {
+                    ParameterField(
+                        value = config.naiOverride,
+                        onValueChange = { update(config.copy(naiOverride = it)) },
+                        label = "NAI 覆盖",
+                        hint = "留空时按 3GPP 标准生成"
+                    )
+                    ParameterField(
+                        value = config.smscOverride,
+                        onValueChange = { update(config.copy(smscOverride = it)) },
+                        label = "SMSC 短信中心号码",
+                        hint = state.learnedSmsc?.let { "当前自动获取：$it" } ?: "留空时从卡内读取或收信学习",
+                        keyboardType = KeyboardType.Phone
+                    )
+                }
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onUpdateConfig(config, true) }
                 ) {
-                    Text("发送 ENVELOPE", fontSize = 12.sp)
+                    Text("保存配置")
                 }
             }
-        }
 
-        Spacer(Modifier.height(8.dp))
+            SettingsSectionCard(Icons.Rounded.BugReport, "连接诊断") {
+                SettingHint(if (canRunDiagnostics) "测试结果显示在「日志」。" else "取消连接或断开后可运行诊断。")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DiagnosticButton(
+                        icon = Icons.Rounded.NetworkCheck,
+                        label = "测试 ePDG",
+                        onClick = onTestEpdg,
+                        enabled = canRunDiagnostics,
+                        modifier = Modifier.weight(1f)
+                    )
+                    DiagnosticButton(
+                        icon = Icons.Rounded.SimCard,
+                        label = "SIM 诊断",
+                        onClick = onRunSimProbe,
+                        enabled = canRunDiagnostics,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                SettingsDisclosure(
+                    title = "多 IMSI 卡 · ENVELOPE",
+                    expanded = showEnvelope,
+                    onToggle = { showEnvelope = !showEnvelope }
+                )
+                if (showEnvelope) {
+                    SettingHint("仅多 IMSI 卡按需使用：在飞行模式下模拟上报归属地，可能切换当前卡片身份。")
+                    ParameterField(
+                        value = envelopePlmn,
+                        onValueChange = { envelopePlmn = it.filter { ch -> ch in '0'..'9' }.take(6) },
+                        label = "归属地 PLMN",
+                        hint = "5 或 6 位数字",
+                        keyboardType = KeyboardType.Number
+                    )
+                    OutlinedButton(
+                        onClick = { onTestEnvelope(envelopePlmn) },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = canRunDiagnostics && envelopePlmn.length in 5..6
+                    ) {
+                        Text("发送 ENVELOPE")
+                    }
+                }
+            }
+
+            SettingsSectionCard(Icons.Rounded.Info, "关于") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SestkBrandMark(Modifier.size(46.dp))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(stringResource(R.string.app_name), fontWeight = FontWeight.SemiBold)
+                        SettingHint(appInfo.versionLabel)
+                        SettingHint(appInfo.packageName)
+                    }
+                }
+                TextButton(onClick = { showHelp = true }) { Text("网络与资费提示") }
+            }
+        }
+    }
+
+    if (showSetup) CardSetupDialog(appInfo.signingFingerprints, onDismiss = { showSetup = false })
+    if (showHelp) ConnectionHelpDialog(onDismiss = { showHelp = false })
+}
+
+@Composable
+private fun ParameterField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    hint: String,
+    keyboardType: KeyboardType = KeyboardType.Ascii
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(label) },
+        placeholder = { Text(hint) },
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false)
+    )
+}
+
+@Composable
+private fun DiagnosticButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label)
     }
 }
 
 @Composable
-private fun SettingsSectionCard(
-    icon: ImageVector,
-    title: String,
-    content: @Composable () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
-        modifier = Modifier.fillMaxWidth()
+private fun SettingHint(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun SettingsDisclosure(title: String, expanded: Boolean, onToggle: () -> Unit) {
+    TextButton(
+        onClick = onToggle,
+        modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" }
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(title)
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(icon: ImageVector, title: String, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, colors.outlineVariant),
+        colors = CardDefaults.outlinedCardColors(containerColor = colors.surface)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.size(34.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.primaryContainer,
+                    contentColor = colors.onPrimaryContainer
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
+                    }
+                }
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
             }
-            Spacer(Modifier.height(12.dp))
             content()
         }
+    }
+}
+
+@Composable
+private fun ConnectionHelpDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("网络与资费提示") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                HelpNote("ePDG 超时", "若日志解析到 198.18.0.0/15，可能是代理的 fake-ip。可暂关 TUN/VPN，或将 3gppnetwork.org 排除 fake-ip 并设为直连。")
+                HelpNote("VOXI 费用", "VoWiFi 上线不代表免费。请在 VOXI 账户核对套餐、余额及实际用量或扣费明细。")
+                HelpNote("锁屏后离线", "检查系统电池管理是否限制本应用后台运行，并开启通知以接收来电和短信提醒。")
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("知道了") } }
+    )
+}
+
+@Composable
+private fun HelpNote(title: String, text: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text(text)
     }
 }

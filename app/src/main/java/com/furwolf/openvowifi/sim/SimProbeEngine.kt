@@ -26,6 +26,7 @@ class SimProbeEngine(private val context: Context) {
         var omapiConnected: Boolean = false,
         var omapiIsdrAllowed: Boolean = false,
         var omapiUsimOpened: Boolean = false,
+        var omapiIsimOpened: Boolean = false,
         var omapiUsimAuthReachedCard: Boolean = false
     )
 
@@ -98,24 +99,24 @@ class SimProbeEngine(private val context: Context) {
         log("1. Android Carrier Privileges : ${if (summary.hasCarrierPrivileges) "✅ 支持" else "❌ 无"}")
         log("2. getIccAuthentication 调用   : ${if (summary.iccAuthAllowed) "✅ 可调用" else "❌ 无权限"}")
         log("3. OMAPI 服务连接              : ${if (summary.omapiConnected) "✅ 正常" else "❌ 失败"}")
-        log("4. OMAPI -> ISD-R             : ${if (summary.omapiIsdrAllowed) "✅ 可访问" else "❌ 被 ARA-M 拦截"}")
-        log("5. OMAPI -> USIM/ISIM 通道     : ${if (summary.omapiUsimOpened) "✅ 打开成功" else "❌ 无法打开"}")
+        log("4. OMAPI → ISD-R 管理通道：${if (summary.omapiIsdrAllowed) "可访问" else "未打开（与 VoWiFi 无直接依赖）"}")
+        log("5. USIM：${if (summary.omapiUsimOpened) "已打开" else "未打开"} · ISIM：${if (summary.omapiIsimOpened) "已打开" else "未打开或由 USIM 代用"}")
         log("6. OMAPI -> USIM AKA 鉴权通道  : ${if (summary.omapiUsimAuthReachedCard) "✅ 可正常调用" else "❌ 不可用"}")
 
         log("")
         when {
             summary.omapiUsimAuthReachedCard -> {
-                log("👉 结论：当前卡片已放行 OMAPI USIM AKA 鉴权，可直接点击「上线 VoWiFi」使用短信与语音通话功能。")
+                log("👉 卡侧通道已通过：测试命令到达 USIM。下一步测试 ePDG 并注册 IMS；本诊断未验证运营商鉴权或收发业务。")
             }
-            summary.hasCarrierPrivileges -> {
-                log("👉 结论：当前应用已获得 Android Carrier Privileges，但 OMAPI USIM 通道未放行。")
+            !summary.omapiConnected -> {
+                log("👉 未连到系统 OMAPI 服务。先检查手机系统和卡槽是否支持 OMAPI。")
             }
-            summary.omapiIsdrAllowed -> {
-                log("👉 结论：当前卡片的 ARA-M 仅放行了 ISD-R（写卡管理），未开放 USIM 鉴权通道，暂无法免 Root 建立 VoWiFi。")
+            summary.omapiUsimOpened -> {
+                log("👉 USIM 通道已打开，但 AKA 探测未通过。检查上方状态字及当前活动 Profile。")
             }
             else -> {
-                log("👉 结论：当前应用签名未命中卡片 ARA-M 访问规则。")
-                log("   请使用卡片 ARA-M 白名单对应的签名证书打包，或将上方 SHA-1 写入支持自定义 ARA-M 的 eUICC 卡片。")
+                log("👉 未打开 USIM 通道。检查在位卡槽、活动 Profile 和卡片的 ARA-M 放行范围。")
+                log("   若提示 no APDU access allowed，请到系统 SIM 工具箱 → eSTK.ME → Settings → ARA-M SHA-1，检查已写入上方指纹。")
             }
         }
     }
@@ -224,7 +225,7 @@ class SimProbeEngine(private val context: Context) {
                     // 注意：如果没抛 SecurityException，说明权限校验通过了！
                     // 因为发的是假 RAND/AUTN，真卡计算 MAC 失败时系统通常返回 null 或同步失败数据
                     summary.iccAuthAllowed = true
-                    log("  getIccAuthentication($appName, EAP_AKA): 权限通过! 返回=${resp ?: "null (假挑战MAC校验失败属正常)"}")
+                    log("  getIccAuthentication($appName, EAP_AKA)：权限通过；${if (resp == null) "测试挑战未获响应" else "卡已响应（内容省略）"}")
                 } catch (e: SecurityException) {
                     log("  getIccAuthentication($appName, EAP_AKA): SecurityException (被权限拦截)")
                 } catch (e: Throwable) {
@@ -316,10 +317,10 @@ class SimProbeEngine(private val context: Context) {
             log("    通道打开成功! selectResp=${bytesToHex(channel.selectResponse)}")
             val resp = channel.transmit(APDU_ARAM_GET_ALL)
             val sw = getStatusWord(resp)
-            log("    GET DATA ALL -> SW=$sw, data=${bytesToHex(resp)}")
+            log("    GET DATA ALL → SW=$sw（规则内容省略）")
             if (sw == "6310") {
                 val next = channel.transmit(APDU_ARAM_GET_NEXT)
-                log("    GET DATA NEXT -> SW=${getStatusWord(next)}, data=${bytesToHex(next)}")
+                log("    GET DATA NEXT → SW=${getStatusWord(next)}（规则内容省略）")
             }
         } catch (e: SecurityException) {
             log("    被拦截: SecurityException (${e.message})")
@@ -342,7 +343,7 @@ class SimProbeEngine(private val context: Context) {
             summary.omapiIsdrAllowed = true
             log("    ✅ ISD-R 通道打开成功! selectResp=${bytesToHex(channel.selectResponse)}")
             val eidResp = channel.transmit(APDU_ISDR_GET_EID)
-            log("    GetEID 响应 -> SW=${getStatusWord(eidResp)}, raw=${bytesToHex(eidResp)}")
+            log("    GetEID → SW=${getStatusWord(eidResp)}（EID 已隐藏）")
         } catch (e: SecurityException) {
             log("    ❌ 被拦截: SecurityException (${e.message})")
         } catch (e: Throwable) {
@@ -431,21 +432,22 @@ class SimProbeEngine(private val context: Context) {
                     continue
                 }
 
-                summary.omapiUsimOpened = true
-                log("      ✅ 通道打开成功! selectResp=${bytesToHex(channel.selectResponse)}")
+                val isUsim = bytesToHex(aid).startsWith("A0000000871002")
+                if (isUsim) summary.omapiUsimOpened = true else summary.omapiIsimOpened = true
+                log("      ✅ 通道打开成功！SELECT SW=${getStatusWord(channel.selectResponse)}")
 
                 // 发送测试 AUTHENTICATE APDU
                 val resp = channel.transmit(authApdu)
                 val sw = getStatusWord(resp)
-                log("      AUTHENTICATE(假RAND/AUTN) -> SW=$sw, raw=${bytesToHex(resp)}")
+                log("      AUTHENTICATE（测试挑战）→ SW=$sw（响应内容省略）")
 
                 when {
                     sw == "9862" -> {
-                        summary.omapiUsimAuthReachedCard = true
+                        if (isUsim) summary.omapiUsimAuthReachedCard = true
                         log("      ✅ SW=9862 (测试挑战 MAC 校验失败属正常现象，确认 USIM AKA 引擎可正常访问)")
                     }
                     sw.startsWith("61") || sw == "9000" -> {
-                        summary.omapiUsimAuthReachedCard = true
+                        if (isUsim) summary.omapiUsimAuthReachedCard = true
                         log("      🎯 SIM 卡返回了正常/同步响应 ($sw) -> 证明 AKA 引擎可直接调用!")
                     }
                     sw == "6982" || sw == "6985" -> {

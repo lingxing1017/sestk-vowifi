@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sestk_launcher_background">#142E4B</color>
+    <color name="sestk_window_background">#F3F6FA</color>
+    <color name="sestk_window_accent">#005E54</color>
+    <style name="Theme.SestkVoWiFi" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/sestk_window_background</item>
+        <item name="android:colorAccent">@color/sestk_window_accent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

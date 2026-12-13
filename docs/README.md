@@ -14,6 +14,7 @@
 | [05-field-records.md](05-field-records.md) | 实测记录：设备/卡/运营商组合的真实结果 |
 | [06-log-glossary.md](06-log-glossary.md) | 日志代号速查表：每个状态码/标签/字段的规范出处与含义（对照 TS/RFC 原文核对） |
 | [07-voxi-billing.md](07-voxi-billing.md) | VOXI 英国国际费率、蜂窝漫游和实测对账（官网截图与 PDF 原件） |
+| [08-sestk-release.md](08-sestk-release.md) | SESTK VoWiFi 2.3.0-sestk.2：升级、定制功能与真机复测 |
 
 ## 验证状态（2026-12-13 实收官）
 

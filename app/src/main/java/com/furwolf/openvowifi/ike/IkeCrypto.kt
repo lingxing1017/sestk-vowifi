@@ -464,7 +464,8 @@ object IkeCrypto {
                 keys.skAr,
                 fullPacket.copyOfRange(0, dataLen)
             )
-            if (!computedIcv.contentEquals(expectedIcv)) {
+            // 恒时比较：不泄露首个不匹配字节位置（时序侧信道）
+            if (!java.security.MessageDigest.isEqual(computedIcv, expectedIcv)) {
                 throw SecurityException("IKEv2 ICV 完整性校验失败")
             }
 

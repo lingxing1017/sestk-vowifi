@@ -1,6 +1,8 @@
 # 诊断输出逐字段解读
 
-应用「配置 → SIM / OMAPI 诊断」的输出怎么读。以一次真机输出为例拆解。
+应用「配置 → SIM / OMAPI 诊断」的输出怎么读。下方是早期真机记录的示意。
+
+自 `2.3.0-sestk.2` 起，日志保留 OMAPI 状态字、分阶段结果和公开签名证书指纹，但默认隐藏完整号码、EID、ARA-M 规则内容及 AKA 响应字节。`9862` 说明测试 APDU 到了卡侧且 MAC 校验失败（假挑战的预期结果）；真实运营商鉴权与 IMS 注册须另外验证。
 
 ## 设备段
 
@@ -11,7 +13,7 @@
 当前App签名 SHA-1   : C9D8C1DF…
 ```
 
-- 包名与 ARA-M 无关（校验只看证书 SHA-1），新旧包名可并存
+- 新旧包名不同，可并存。SESTK 用卡上已放行的证书；在其他卡上，规则还可能限制包名或 AID。
 - 签名 SHA-1 必须与卡内 ARA-M 写入的一致
 
 ## [测试 1] Carrier Privileges & Telephony
@@ -19,11 +21,11 @@
 ```
 simState        : 5 (5=READY)          ← 卡就绪
 simOperator     : 23415 (Vodafone)     ← 当前启用的 Profile 运营商
-hasCarrierPrivileges() : false         ← 正常，不影响 OMAPI（那是 ARA-C 运营商特权，另一套）
+hasCarrierPrivileges() : false         ← 无运营商特权，不代表 OMAPI 被拒
 getIccAuthentication(...): SecurityException ← 正常，普通应用无 MODIFY_PHONE_STATE 权限
 ```
 
-`hasCarrierPrivileges() == false` 不是问题——OMAPI 走的是 ARA-M，不是 ARA-C。
+`hasCarrierPrivileges()` 查询 Android 电话服务的权限，不能代替对 USIM/ISIM 逻辑通道的 OMAPI 探测。
 
 ## [测试 2] OMAPI 探测
 
@@ -45,7 +47,7 @@ Session 打开成功, ATR = 3B9F…65 73 74 6B 2E 6D 65 …   ← ATR 历史字�
 
 - 全部 `SecurityException: no APDU access allowed` → **签名哈希未命中 ARA-M**（去写卡，见 01 文档）
 - [2a]/[2b] 通了但 [2c] 拦 → 卡给第三方哈希的规则范围不含 USIM/ISIM AID（个别卡固件如此）
-- [2c] 通了 → 后台自动跑无害 AKA 测试指令，结果直接决定 VoWiFi 可行性
+- [2c] 通了且测试命令被卡处理 → 确认卡侧可访问。真实的运营商鉴权、IMS 注册及发短信或通话仍是独立步骤。
 
 ## 上线日志（前台服务）
 
