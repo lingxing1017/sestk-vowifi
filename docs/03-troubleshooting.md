@@ -88,8 +88,10 @@ DNS 解析成功 (1 条): 198.18.0.102
 5. EF_MSISDN 为空 + IMS 能拿到 TEL URI 是正常组合（号码存 HLR，不存卡）
 
 语音通话同理：data-only 产品同样会在呼叫建立阶段被拒。
-（实测见 [05-field-records.md](05-field-records.md)：本组合来电语音已通，
-说明语音业务开通——短信单独被拒更指向第 2/3 条原因。）
+（实测闭环见 [05-field-records.md](05-field-records.md) 记录 004：本组合来电语音已通
+（被叫不付费所以不受 credit 影响）；短信被拒根因坐实为 **VOXI 账户 credit £0**——
+VOXI 的国际短信/国际电话/付费号码/欧区外漫游全部走 plan 外 credit 计费，零余额
+即被 SMSC 以 cause=28 拒绝。解法：账户里 Add credit 后重发。）
 
 ## 症状 5：INVALID_KE_PAYLOAD (17) 重试后成功
 

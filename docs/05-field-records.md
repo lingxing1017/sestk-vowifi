@@ -98,3 +98,29 @@
 - 通话中 RTP/RTCP 包（发往媒体端口 43868/43869）被通用 UDP 监听当成
   "运营商主动请求" 打成乱码日志——纯日志污染，不影响功能；
   属上游 OpenVoWiFi 的日志过滤缺失，修复思路：媒体端口流量不进 SIP 日志通道
+
+## 记录 004（2026-12-13）：cause=28 根因坐实——VOXI credit £0
+
+用户登录 VOXI 账户核查（截图 OCR）：
+
+- 套餐：VOXI mobile（Vodafone UK 子品牌）
+- **Payments & credit：credit £0**。页面原文："Your credit for things outside your normal plan,
+  e.g. premium numbers, international calls and roaming outside of our Europe Zone"
+- Content controls：Adult content blocked（默认内容过滤，与短信失败无关）
+
+### 结论链
+
+```
+VOXI 套餐只含英国本地短信
+→ 国际短信(+86)属"normal plan 之外"，须从 credit 扣费
+→ credit £0
+→ SMSC 在 MO-SMS 提交阶段直接拒绝 → RP-ERROR cause=28
+```
+
+与"来电可通"完全自洽：**被叫来电路由不走付费方向**，不需要 credit；
+MO 国际短信是付费动作，零余额即拒。
+
+### 待验证（充值后）
+
+- Add credit（绑卡即可）→ 重发国际短信，预期 `202 → RP-ACK` 送达回执
+- 顺带可测：来件短信（MT 方向）、主叫拨出（同样吃 credit）
