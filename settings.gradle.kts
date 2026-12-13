@@ -17,5 +17,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "OpenVoWiFi"
+rootProject.name = "SESTK"
 include(":app")

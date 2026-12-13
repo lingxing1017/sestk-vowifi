@@ -6,15 +6,15 @@ plugins {
 }
 
 android {
-    namespace = "com.furwolf.openvowifi"
+    namespace = "me.sestk.vowifi"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.furwolf.openvowifi"
+        applicationId = "me.sestk.vowifi"
         minSdk = 28
         targetSdk = 37
-        versionCode = 6
-        versionName = (project.findProperty("appVersionName") as? String) ?: "2.3.0"
+        versionCode = 7
+        versionName = (project.findProperty("appVersionName") as? String) ?: "2.3.0-sestk.1"
     }
 
     buildTypes {
