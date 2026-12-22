@@ -479,13 +479,19 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             Toast.makeText(this, "服务在线中，请先断开再单独读卡", Toast.LENGTH_SHORT).show()
             return
         }
+        val cfg = uiState.config
         uiState = uiState.copy(cardInfoText = "正在通过 OMAPI 读取当前激活 Profile...")
         Thread {
             try {
                 OmapiUsimClient(applicationContext).use { usim ->
-                    if (!usim.connect(log = VoWiFiForegroundService::appendGlobalLog)) {
+                    if (!usim.connect(
+                            usimAidOverride = cfg.usimAidOverride,
+                            isimAidOverride = cfg.isimAidOverride,
+                            log = VoWiFiForegroundService::appendGlobalLog
+                        )
+                    ) {
                         runOnUiThread {
-                            uiState = uiState.copy(cardInfoText = "❌ OMAPI 连接失败（请确认应用签名已获卡片 ARA-M 授权）")
+                            uiState = uiState.copy(cardInfoText = "❌ OMAPI 连接失败（请确认应用签名已获卡片 ARA-M 授权，或检查高级参数中的完整 USIM AID）")
                         }
                         return@Thread
                     }
@@ -497,6 +503,9 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                     val masked = if (profile.imsi.length > 8) "${profile.imsi.take(6)}******${profile.imsi.takeLast(3)}" else profile.imsi
                     val summary = buildString {
                         append("Reader     : ${profile.readerName}\n")
+                        if (profile.usimAid.isNotBlank()) {
+                            append("USIM AID   : ${profile.usimAid}\n")
+                        }
                         append("MCC / MNC  : ${profile.mcc}-${profile.mnc} (MNC3=${profile.mnc3})\n")
                         append("IMSI       : $masked\n")
                         append("默认 ePDG  : ${profile.defaultEpdgFqdn}\n")
@@ -529,7 +538,12 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         Thread {
             try {
                 OmapiUsimClient(applicationContext).use { usim ->
-                    if (!usim.connect(log = VoWiFiForegroundService::appendGlobalLog)) return@Thread
+                    if (!usim.connect(
+                            usimAidOverride = cfg.usimAidOverride,
+                            isimAidOverride = cfg.isimAidOverride,
+                            log = VoWiFiForegroundService::appendGlobalLog
+                        )
+                    ) return@Thread
                     val profile = usim.readProfileInfo(VoWiFiForegroundService::appendGlobalLog) ?: return@Thread
                     IkeV2EpdgClient().connectAndAcquireImsConfig(
                         usimClient = usim,
@@ -552,11 +566,17 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             Toast.makeText(this, "请先断开在线服务再执行诊断", Toast.LENGTH_SHORT).show()
             return
         }
+        val cfg = uiState.config
+        repo.saveConfig(cfg)
         VoWiFiForegroundService.clearLogs()
         uiState = uiState.copy(currentTab = 3, logLines = emptyList())
         Thread {
             try {
-                SimProbeEngine(applicationContext).runAllProbes(VoWiFiForegroundService::appendGlobalLog)
+                SimProbeEngine(applicationContext).runAllProbes(
+                    usimAidOverride = cfg.usimAidOverride,
+                    isimAidOverride = cfg.isimAidOverride,
+                    log = VoWiFiForegroundService::appendGlobalLog
+                )
             } catch (e: Throwable) {
                 VoWiFiForegroundService.appendGlobalLog("[异常] ${e.javaClass.name}: ${e.message}")
             }
@@ -568,18 +588,27 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             Toast.makeText(this, "请先断开在线服务再测试 ENVELOPE", Toast.LENGTH_SHORT).show()
             return
         }
+        val cfg = uiState.config
         VoWiFiForegroundService.clearLogs()
         uiState = uiState.copy(currentTab = 3, logLines = emptyList())
         Thread {
             try {
                 OmapiUsimClient(applicationContext).use { usim ->
-                    if (!usim.connect(log = VoWiFiForegroundService::appendGlobalLog)) return@Thread
+                    if (!usim.connect(
+                            usimAidOverride = cfg.usimAidOverride,
+                            isimAidOverride = cfg.isimAidOverride,
+                            log = VoWiFiForegroundService::appendGlobalLog
+                        )
+                    ) return@Thread
                     usim.testSendLocationEnvelope(plmn, VoWiFiForegroundService::appendGlobalLog)
                     val profile = usim.readProfileInfo { }
                     if (profile != null) {
                         val masked = if (profile.imsi.length > 8) "${profile.imsi.take(6)}******${profile.imsi.takeLast(3)}" else profile.imsi
                         val summary = buildString {
                             append("Reader     : ${profile.readerName}\n")
+                            if (profile.usimAid.isNotBlank()) {
+                                append("USIM AID   : ${profile.usimAid}\n")
+                            }
                             append("MCC / MNC  : ${profile.mcc}-${profile.mnc} (MNC3=${profile.mnc3})\n")
                             append("IMSI       : $masked\n")
                             append("默认 ePDG  : ${profile.defaultEpdgFqdn}\n")

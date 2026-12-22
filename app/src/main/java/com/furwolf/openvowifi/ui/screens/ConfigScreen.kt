@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
+import com.furwolf.openvowifi.sim.SimAidResolver
 import me.sestk.vowifi.R
 
 @Composable
@@ -188,7 +189,7 @@ fun ConfigScreen(
                     hint = "默认 ims"
                 )
                 SettingsDisclosure(
-                    title = "高级参数 · NAI / SMSC",
+                    title = "高级参数 · NAI / SMSC / AID",
                     expanded = showAdvanced,
                     onToggle = { showAdvanced = !showAdvanced }
                 )
@@ -206,6 +207,32 @@ fun ConfigScreen(
                         hint = state.learnedSmsc?.let { "当前自动获取：$it" } ?: "留空时从卡内读取或收信学习",
                         keyboardType = KeyboardType.Phone
                     )
+                    ParameterField(
+                        value = config.usimAidOverride,
+                        onValueChange = { update(config.copy(usimAidOverride = it)) },
+                        label = "USIM 完整 AID（可选）",
+                        hint = "留空自动匹配常见完整 AID，例 A0000000871002FF47F00189000001FF"
+                    )
+                    if (!SimAidResolver.isValidOptionalAidInput(config.usimAidOverride)) {
+                        Text(
+                            text = "USIM AID 需为 10~32 位偶数长度十六进制字符（5~16 字节）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error
+                        )
+                    }
+                    ParameterField(
+                        value = config.isimAidOverride,
+                        onValueChange = { update(config.copy(isimAidOverride = it)) },
+                        label = "ISIM 完整 AID（可选）",
+                        hint = "留空时自动推导或复用 USIM"
+                    )
+                    if (!SimAidResolver.isValidOptionalAidInput(config.isimAidOverride)) {
+                        Text(
+                            text = "ISIM AID 需为 10~32 位偶数长度十六进制字符（5~16 字节）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error
+                        )
+                    }
                 }
                 Button(
                     modifier = Modifier.fillMaxWidth(),

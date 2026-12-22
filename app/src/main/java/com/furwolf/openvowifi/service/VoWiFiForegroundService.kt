@@ -472,7 +472,13 @@ class VoWiFiForegroundService : Service() {
                 val cfg = repo.loadConfig()
                 emit("══ SESTK VoWiFi · 开始连接 ══")
                 val sim = OmapiUsimClient(applicationContext).also { usim = it }
-                check(sim.connect(log = emit)) { "OMAPI 连接失败；请检查卡槽和 STK 工具箱中的 ARA-M 指纹" }
+                check(
+                    sim.connect(
+                        usimAidOverride = cfg.usimAidOverride,
+                        isimAidOverride = cfg.isimAidOverride,
+                        log = emit
+                    )
+                ) { "OMAPI 连接失败；请检查卡槽、完整 USIM AID 配置和 STK 工具箱中的 ARA-M 指纹" }
                 ensureCurrent()
                 val profile = checkNotNull(sim.readProfileInfo(emit)) { "无法读取活动 eSIM Profile" }
                 ensureCurrent()

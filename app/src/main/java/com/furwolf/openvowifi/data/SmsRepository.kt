@@ -29,7 +29,9 @@ data class VoWiFiConfig(
     val epdgOverride: String = "",
     val apn: String = "ims",
     val naiOverride: String = "",
-    val smscOverride: String = ""
+    val smscOverride: String = "",
+    val usimAidOverride: String = "",
+    val isimAidOverride: String = ""
 )
 
 /**
@@ -234,7 +236,9 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
         epdgOverride = prefs.getString("epdg_override", "") ?: "",
         apn = prefs.getString("apn", "ims") ?: "ims",
         naiOverride = prefs.getString("nai_override", "") ?: "",
-        smscOverride = prefs.getString("smsc_override", "") ?: ""
+        smscOverride = prefs.getString("smsc_override", "") ?: "",
+        usimAidOverride = prefs.getString("usim_aid_override", "") ?: "",
+        isimAidOverride = prefs.getString("isim_aid_override", "") ?: ""
     )
 
     fun saveConfig(cfg: VoWiFiConfig) {
@@ -243,6 +247,8 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
             .putString("apn", cfg.apn.trim().ifEmpty { "ims" })
             .putString("nai_override", cfg.naiOverride.trim())
             .putString("smsc_override", cfg.smscOverride.trim())
+            .putString("usim_aid_override", cfg.usimAidOverride.trim())
+            .putString("isim_aid_override", cfg.isimAidOverride.trim())
             .apply()
     }
 }
