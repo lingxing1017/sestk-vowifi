@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -62,6 +63,7 @@ import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
 import com.furwolf.openvowifi.sim.SimAidResolver
+import com.furwolf.openvowifi.sim.UsimClientFactory
 import me.sestk.vowifi.R
 
 @Composable
@@ -69,6 +71,8 @@ fun ConfigScreen(
     state: OpenVoWiFiUiState,
     onUpdateConfig: (VoWiFiConfig, Boolean) -> Unit,
     onReadCard: () -> Unit,
+    onRefreshUsbReader: () -> Unit,
+    onRequestUsbPermission: () -> Unit,
     onDiscoverAidViaShizuku: () -> Unit,
     onApplyDiscoveredSlotAids: (DiscoveredSlotAids) -> Unit,
     onDismissDiscoveredSlotAids: () -> Unit,
@@ -78,13 +82,14 @@ fun ConfigScreen(
     onRequestNotifPermission: () -> Unit
 ) {
     var config by remember(state.config) { mutableStateOf(state.config) }
-    var envelopePlmn by rememberSaveable { mutableStateOf("23487") }
+    var envelopePlmn by rememberSaveable { mutableStateOf("51566") }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var showEnvelope by rememberSaveable { mutableStateOf(false) }
     var showSetup by rememberSaveable { mutableStateOf(false) }
     var showHelp by rememberSaveable { mutableStateOf(false) }
     val appInfo = rememberInstalledAppInfo()
     val canRunDiagnostics = state.connState == VoWiFiForegroundService.ConnState.OFFLINE
+    val isUsbMode = UsimClientFactory.isUsbMode(config.readerMode)
     val colors = MaterialTheme.colorScheme
 
     fun update(value: VoWiFiConfig) {
@@ -148,6 +153,64 @@ fun ConfigScreen(
             }
 
             SettingsSectionCard(Icons.Rounded.SimCard, "当前 SIM / eSIM") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ReaderModeChip(
+                        icon = Icons.Rounded.SimCard,
+                        label = "手机卡槽 (OMAPI)",
+                        selected = !isUsbMode,
+                        enabled = canRunDiagnostics,
+                        onClick = { update(config.copy(readerMode = UsimClientFactory.READER_MODE_OMAPI)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ReaderModeChip(
+                        icon = Icons.Rounded.Usb,
+                        label = "USB OTG 读卡器",
+                        selected = isUsbMode,
+                        enabled = canRunDiagnostics,
+                        onClick = { update(config.copy(readerMode = UsimClientFactory.READER_MODE_USB_CCID)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (isUsbMode) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (state.usbReaderAuthorized) colors.primaryContainer.copy(alpha = 0.45f)
+                        else colors.surfaceContainerHigh,
+                        contentColor = colors.onSurface
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = state.usbReaderStatusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            SettingHint("兼容任意标准 USB CCID 读卡器（如 ESTKme-RED），免 ARA-M 与 Shizuku；手机卡槽可继续使用国内双卡。")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = onRefreshUsbReader,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("刷新读卡器")
+                                }
+                                if (state.usbReaderDetected && !state.usbReaderAuthorized) {
+                                    Button(
+                                        onClick = onRequestUsbPermission,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("授权 USB 访问")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -166,22 +229,26 @@ fun ConfigScreen(
                     onClick = onReadCard,
                     enabled = canRunDiagnostics
                 ) {
-                    Text("读取当前卡")
+                    Text(if (isUsbMode) "读取 USB 读卡器内的卡" else "读取当前卡")
                 }
-                OutlinedButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onDiscoverAidViaShizuku,
-                    enabled = !state.shizukuQuerying
-                ) {
-                    Text(if (state.shizukuQuerying) "正在通过 Shizuku 读取 AID…" else "通过 Shizuku 获取完整 AID")
+                if (!isUsbMode) {
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDiscoverAidViaShizuku,
+                        enabled = !state.shizukuQuerying
+                    ) {
+                        Text(if (state.shizukuQuerying) "正在通过 Shizuku 读取 AID…" else "通过 Shizuku 获取完整 AID")
+                    }
                 }
                 if (!canRunDiagnostics) {
-                    SettingHint("取消连接或断开后可单独读卡。")
+                    SettingHint("取消连接或断开后可切换读卡通道或单独读卡。")
                 }
-                TextButton(onClick = { showSetup = true }) {
-                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("卡侧开通与签名指纹")
+                if (!isUsbMode) {
+                    TextButton(onClick = { showSetup = true }) {
+                        Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("卡侧开通与签名指纹")
+                    }
                 }
             }
 
@@ -280,17 +347,23 @@ fun ConfigScreen(
                     )
                 }
                 SettingsDisclosure(
-                    title = "多 IMSI 卡 · ENVELOPE",
+                    title = if (isUsbMode) "多 IMSI 卡 · USB USAT 切回归属地" else "多 IMSI 卡 · ENVELOPE",
                     expanded = showEnvelope,
                     onToggle = { showEnvelope = !showEnvelope }
                 )
                 if (showEnvelope) {
-                    SettingHint("仅多 IMSI 卡按需使用：在飞行模式下模拟上报归属地，可能切换当前卡片身份。")
+                    SettingHint(
+                        if (isUsbMode) {
+                            "USB CCID 直连 Channel 0：完整执行 5 步标准 USAT 切号（如将 DITO 20404 切回 51566），不触碰 ISD-R 或 STK 菜单。"
+                        } else {
+                            "仅多 IMSI 卡按需使用：OMAPI 受限于系统 Channel 0 拦截，如需可靠切回请切换到「USB OTG 读卡器」模式执行。"
+                        }
+                    )
                     ParameterField(
                         value = envelopePlmn,
                         onValueChange = { envelopePlmn = it.filter { ch -> ch in '0'..'9' }.take(6) },
                         label = "归属地 PLMN",
-                        hint = "5 或 6 位数字",
+                        hint = "5 或 6 位数字（如 DITO 填 51566）",
                         keyboardType = KeyboardType.Number
                     )
                     OutlinedButton(
@@ -298,7 +371,7 @@ fun ConfigScreen(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = canRunDiagnostics && envelopePlmn.length in 5..6
                     ) {
-                        Text("发送 ENVELOPE")
+                        Text(if (isUsbMode) "通过 USB OTG 切回归属地" else "发送 ENVELOPE")
                     }
                 }
             }
@@ -349,6 +422,43 @@ private fun ParameterField(
         shape = RoundedCornerShape(12.dp),
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false)
     )
+}
+
+@Composable
+private fun ReaderModeChip(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) colors.primaryContainer else colors.surfaceContainerLow,
+        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) colors.primary else colors.outlineVariant
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1
+            )
+        }
+    }
 }
 
 @Composable

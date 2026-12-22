@@ -104,6 +104,9 @@ data class OpenVoWiFiUiState(
     val config: VoWiFiConfig = VoWiFiConfig(),
     val shizukuQuerying: Boolean = false,
     val discoveredSlotAids: List<DiscoveredSlotAids> = emptyList(),
+    val usbReaderDetected: Boolean = false,
+    val usbReaderAuthorized: Boolean = false,
+    val usbReaderStatusText: String = "未检测到 USB CCID 读卡器（请先开启手机 OTG 并插入读卡器）",
     val hasNotifPermission: Boolean = true,
     val hasMicPermission: Boolean = true,
     val logLines: List<String> = emptyList()
@@ -127,6 +130,8 @@ interface OpenVoWiFiActions {
     fun onMinimizeCall(minimized: Boolean)
     fun onUpdateConfig(config: VoWiFiConfig, showToast: Boolean)
     fun onReadCard()
+    fun onRefreshUsbReader()
+    fun onRequestUsbPermission()
     fun onDiscoverAidViaShizuku()
     fun onApplyDiscoveredSlotAids(slot: DiscoveredSlotAids)
     fun onDismissDiscoveredSlotAids()
@@ -272,6 +277,8 @@ fun OpenVoWiFiApp(
                             state = state,
                             onUpdateConfig = actions::onUpdateConfig,
                             onReadCard = actions::onReadCard,
+                            onRefreshUsbReader = actions::onRefreshUsbReader,
+                            onRequestUsbPermission = actions::onRequestUsbPermission,
                             onDiscoverAidViaShizuku = actions::onDiscoverAidViaShizuku,
                             onApplyDiscoveredSlotAids = actions::onApplyDiscoveredSlotAids,
                             onDismissDiscoveredSlotAids = actions::onDismissDiscoveredSlotAids,

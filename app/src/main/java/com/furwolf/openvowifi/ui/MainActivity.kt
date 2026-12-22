@@ -1,11 +1,14 @@
 package com.furwolf.openvowifi.ui
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
@@ -25,9 +28,10 @@ import com.furwolf.openvowifi.ike.IkeV2EpdgClient
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
-import com.furwolf.openvowifi.sim.OmapiUsimClient
 import com.furwolf.openvowifi.sim.ShizukuAidDiscovery
 import com.furwolf.openvowifi.sim.SimProbeEngine
+import com.furwolf.openvowifi.sim.UsbCcidDeviceDetector
+import com.furwolf.openvowifi.sim.UsimClientFactory
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiActions
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiApp
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiUiState
@@ -46,6 +50,38 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     private var pendingNotificationAnswer: Pair<String, String>? = null
     private var resumed = false
     private var afterMicrophoneGrant: (() -> Unit)? = null
+    private var pendingUsbAction: (() -> Unit)? = null
+
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != UsbCcidDeviceDetector.ACTION_USB_PERMISSION) return
+            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            runOnUiThread {
+                refreshUsbReaderStatus()
+                val action = pendingUsbAction
+                pendingUsbAction = null
+                if (granted) {
+                    Toast.makeText(this@MainActivity, "USB 读卡器已授权", Toast.LENGTH_SHORT).show()
+                    if (action != null) {
+                        action.invoke()
+                    } else if (VoWiFiForegroundService.currentState == VoWiFiForegroundService.ConnState.OFFLINE) {
+                        runReadProfile()
+                    }
+                } else {
+                    Toast.makeText(this@MainActivity, "未授予 USB 读卡器权限", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private val usbAttachDetachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == UsbManager.ACTION_USB_DEVICE_ATTACHED || action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                runOnUiThread { refreshUsbReaderStatus() }
+            }
+        }
+    }
 
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode != ShizukuAidDiscovery.REQUEST_CODE_PERMISSION) return@OnRequestPermissionResultListener
@@ -95,7 +131,9 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             when (renderedState) {
                 VoWiFiForegroundService.ConnState.OFFLINE -> {
                     repo.saveConfig(uiState.config)
-                    VoWiFiForegroundService.startOnline(this@MainActivity)
+                    ensureUsbPermissionOrRun {
+                        VoWiFiForegroundService.startOnline(this@MainActivity)
+                    }
                 }
                 VoWiFiForegroundService.ConnState.ONLINE, VoWiFiForegroundService.ConnState.CONNECTING -> {
                     VoWiFiForegroundService.stopOnline(this@MainActivity)
@@ -200,15 +238,40 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
 
         override fun onUpdateConfig(config: VoWiFiConfig, showToast: Boolean) {
+            val modeChanged = config.readerMode != uiState.config.readerMode
             uiState = uiState.copy(config = config)
             repo.saveConfig(config)
+            if (modeChanged) {
+                refreshUsbReaderStatus()
+            }
             if (showToast) {
                 Toast.makeText(this@MainActivity, "配置已保存", Toast.LENGTH_SHORT).show()
             }
         }
 
         override fun onReadCard() {
-            runReadProfile()
+            ensureUsbPermissionOrRun { runReadProfile() }
+        }
+
+        override fun onRefreshUsbReader() {
+            refreshUsbReaderStatus()
+        }
+
+        override fun onRequestUsbPermission() {
+            val readers = UsbCcidDeviceDetector.findReaders(this@MainActivity)
+            if (readers.isEmpty()) {
+                refreshUsbReaderStatus()
+                Toast.makeText(this@MainActivity, "未检测到 USB CCID 读卡器，请先开启手机 OTG 并插好读卡器", Toast.LENGTH_LONG).show()
+                return
+            }
+            val reader = readers.first()
+            if (reader.hasPermission) {
+                refreshUsbReaderStatus()
+                Toast.makeText(this@MainActivity, "${reader.displayName} 已授权", Toast.LENGTH_SHORT).show()
+            } else {
+                pendingUsbAction = null
+                UsbCcidDeviceDetector.requestPermission(this@MainActivity, reader.device)
+            }
         }
 
         override fun onDiscoverAidViaShizuku() {
@@ -224,7 +287,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
 
         override fun onTestEpdg() {
-            runTestEpdg()
+            ensureUsbPermissionOrRun { runTestEpdg() }
         }
 
         override fun onRunSimProbe() {
@@ -232,7 +295,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
 
         override fun onTestEnvelope(plmn: String) {
-            runTestEnvelope(plmn)
+            ensureUsbPermissionOrRun { runTestEnvelope(plmn) }
         }
 
         override fun onRequestNotifPermission() {
@@ -270,6 +333,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         callLogRepo = CallLogRepository(this)
         uiState = uiState.copy(config = repo.loadConfig())
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
+        registerUsbReceivers()
+        refreshUsbReaderStatus()
 
         setContent {
             OpenVoWiFiTheme {
@@ -300,7 +365,10 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
 
         if (VoWiFiForegroundService.currentState == VoWiFiForegroundService.ConnState.OFFLINE) {
-            runReadProfile()
+            val isUsb = UsimClientFactory.isUsbMode(uiState.config.readerMode)
+            if (!isUsb || uiState.usbReaderAuthorized) {
+                runReadProfile()
+            }
         }
     }
 
@@ -315,6 +383,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         VoWiFiForegroundService.addListener(this)
         syncAllFromService()
         refreshPermissions()
+        refreshUsbReaderStatus()
     }
 
     override fun onPostResume() {
@@ -335,6 +404,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     override fun onDestroy() {
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
+        runCatching { unregisterReceiver(usbPermissionReceiver) }
+        runCatching { unregisterReceiver(usbAttachDetachReceiver) }
         super.onDestroy()
     }
 
@@ -563,7 +634,62 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         )
         Toast.makeText(this, "已填入 ${slot.displayLabel} 完整 AID", Toast.LENGTH_SHORT).show()
         if (VoWiFiForegroundService.currentState == VoWiFiForegroundService.ConnState.OFFLINE) {
-            runReadProfile()
+            val isUsb = UsimClientFactory.isUsbMode(uiState.config.readerMode)
+            if (!isUsb || uiState.usbReaderAuthorized) {
+                runReadProfile()
+            }
+        }
+    }
+
+    private fun registerUsbReceivers() {
+        val permFilter = IntentFilter(UsbCcidDeviceDetector.ACTION_USB_PERMISSION)
+        val attachFilter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usbPermissionReceiver, permFilter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(usbAttachDetachReceiver, attachFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(usbPermissionReceiver, permFilter)
+            @Suppress("DEPRECATION")
+            registerReceiver(usbAttachDetachReceiver, attachFilter)
+        }
+    }
+
+    private fun refreshUsbReaderStatus() {
+        val readers = UsbCcidDeviceDetector.findReaders(this)
+        val first = readers.firstOrNull()
+        val text = when {
+            first == null -> "未检测到 USB CCID 读卡器（请开启手机 OTG 开关并插好 ESTKme-RED 或其他标准 CCID 读卡器）"
+            first.hasPermission -> "✅ 已检测到 ${first.displayName} (${first.vidPidLabel}) · 已授权"
+            else -> "🔌 已检测到 ${first.displayName} (${first.vidPidLabel}) · 点击「授权 USB 访问」后即可使用"
+        }
+        uiState = uiState.copy(
+            usbReaderDetected = first != null,
+            usbReaderAuthorized = first?.hasPermission == true,
+            usbReaderStatusText = text
+        )
+    }
+
+    private fun ensureUsbPermissionOrRun(action: () -> Unit) {
+        if (!UsimClientFactory.isUsbMode(uiState.config.readerMode)) {
+            action()
+            return
+        }
+        refreshUsbReaderStatus()
+        val readers = UsbCcidDeviceDetector.findReaders(this)
+        val first = readers.firstOrNull()
+        if (first == null) {
+            Toast.makeText(this, "未检测到 USB CCID 读卡器，请先开启手机 OTG 开关并插好读卡器", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (first.hasPermission) {
+            action()
+        } else {
+            pendingUsbAction = action
+            UsbCcidDeviceDetector.requestPermission(this, first.device)
         }
     }
 
@@ -573,10 +699,13 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             return
         }
         val cfg = uiState.config
-        uiState = uiState.copy(cardInfoText = "正在通过 OMAPI 读取当前激活 Profile...")
+        val isUsb = UsimClientFactory.isUsbMode(cfg.readerMode)
+        uiState = uiState.copy(
+            cardInfoText = if (isUsb) "正在通过 USB OTG 读卡器读取 SIM 卡..." else "正在通过 OMAPI 读取当前激活 Profile..."
+        )
         Thread {
             try {
-                OmapiUsimClient(applicationContext).use { usim ->
+                UsimClientFactory.create(applicationContext, cfg.readerMode).use { usim ->
                     if (!usim.connect(
                             usimAidOverride = cfg.usimAidOverride,
                             isimAidOverride = cfg.isimAidOverride,
@@ -584,7 +713,13 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                         )
                     ) {
                         runOnUiThread {
-                            uiState = uiState.copy(cardInfoText = "❌ OMAPI 连接失败（请确认应用签名已获卡片 ARA-M 授权，或检查高级参数中的完整 USIM AID）")
+                            uiState = uiState.copy(
+                                cardInfoText = if (isUsb) {
+                                    "❌ USB OTG 读卡器连接失败（请检查手机 OTG 开关、USB 授权与 SIM 卡接触，详见「日志」）"
+                                } else {
+                                    "❌ OMAPI 连接失败（请确认应用签名已获卡片 ARA-M 授权，或检查高级参数中的完整 USIM AID）"
+                                }
+                            )
                         }
                         return@Thread
                     }
@@ -630,7 +765,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         uiState = uiState.copy(currentTab = 3, logLines = emptyList())
         Thread {
             try {
-                OmapiUsimClient(applicationContext).use { usim ->
+                UsimClientFactory.create(applicationContext, cfg.readerMode).use { usim ->
                     if (!usim.connect(
                             usimAidOverride = cfg.usimAidOverride,
                             isimAidOverride = cfg.isimAidOverride,
@@ -686,7 +821,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         uiState = uiState.copy(currentTab = 3, logLines = emptyList())
         Thread {
             try {
-                OmapiUsimClient(applicationContext).use { usim ->
+                UsimClientFactory.create(applicationContext, cfg.readerMode).use { usim ->
                     if (!usim.connect(
                             usimAidOverride = cfg.usimAidOverride,
                             isimAidOverride = cfg.isimAidOverride,

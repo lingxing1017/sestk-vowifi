@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.furwolf.openvowifi.sim.UsimClientFactory
 
 data class SmsMessageEntity(
     val id: Long,
@@ -31,7 +32,8 @@ data class VoWiFiConfig(
     val naiOverride: String = "",
     val smscOverride: String = "",
     val usimAidOverride: String = "",
-    val isimAidOverride: String = ""
+    val isimAidOverride: String = "",
+    val readerMode: String = UsimClientFactory.READER_MODE_OMAPI
 )
 
 /**
@@ -238,7 +240,8 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
         naiOverride = prefs.getString("nai_override", "") ?: "",
         smscOverride = prefs.getString("smsc_override", "") ?: "",
         usimAidOverride = prefs.getString("usim_aid_override", "") ?: "",
-        isimAidOverride = prefs.getString("isim_aid_override", "") ?: ""
+        isimAidOverride = prefs.getString("isim_aid_override", "") ?: "",
+        readerMode = UsimClientFactory.normalizeReaderMode(prefs.getString("reader_mode", UsimClientFactory.READER_MODE_OMAPI))
     )
 
     fun saveConfig(cfg: VoWiFiConfig) {
@@ -249,6 +252,7 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
             .putString("smsc_override", cfg.smscOverride.trim())
             .putString("usim_aid_override", cfg.usimAidOverride.trim())
             .putString("isim_aid_override", cfg.isimAidOverride.trim())
+            .putString("reader_mode", UsimClientFactory.normalizeReaderMode(cfg.readerMode))
             .apply()
     }
 }

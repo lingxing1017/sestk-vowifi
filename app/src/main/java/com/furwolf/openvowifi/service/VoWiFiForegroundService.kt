@@ -6,8 +6,8 @@ import com.furwolf.openvowifi.ike.IkeV2EpdgClient
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.ims.Sms3gppCodec
 import com.furwolf.openvowifi.media.RtpAudioEngine
-import com.furwolf.openvowifi.sim.OmapiUsimClient
 import com.furwolf.openvowifi.sim.UsimClient
+import com.furwolf.openvowifi.sim.UsimClientFactory
 import com.furwolf.openvowifi.tunnel.EspTunnel
 import com.furwolf.openvowifi.ui.MainActivity
 import com.furwolf.openvowifi.util.DiagnosticLog
@@ -471,15 +471,22 @@ class VoWiFiForegroundService : Service() {
             try {
                 ensureCurrent()
                 val cfg = repo.loadConfig()
-                emit("══ SESTK VoWiFi · 开始连接 ══")
-                val sim = OmapiUsimClient(applicationContext).also { usim = it }
+                val isUsb = UsimClientFactory.isUsbMode(cfg.readerMode)
+                emit(if (isUsb) "══ SESTK VoWiFi · 开始连接 (USB OTG 读卡器) ══" else "══ SESTK VoWiFi · 开始连接 ══")
+                val sim = UsimClientFactory.create(applicationContext, cfg.readerMode).also { usim = it }
                 check(
                     sim.connect(
                         usimAidOverride = cfg.usimAidOverride,
                         isimAidOverride = cfg.isimAidOverride,
                         log = emit
                     )
-                ) { "OMAPI 连接失败；请检查卡槽、完整 USIM AID 配置和 STK 工具箱中的 ARA-M 指纹" }
+                ) {
+                    if (isUsb) {
+                        "USB OTG 读卡器连接失败；请检查手机 OTG 开关、读卡器连接、USB 授权及 SIM 卡接触"
+                    } else {
+                        "OMAPI 连接失败；请检查卡槽、完整 USIM AID 配置和 STK 工具箱中的 ARA-M 指纹"
+                    }
+                }
                 ensureCurrent()
                 val profile = checkNotNull(sim.readProfileInfo(emit)) { "无法读取活动 eSIM Profile" }
                 ensureCurrent()
