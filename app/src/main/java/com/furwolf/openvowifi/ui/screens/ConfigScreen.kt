@@ -1,6 +1,7 @@
 package com.furwolf.openvowifi.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
+import com.furwolf.openvowifi.sim.DiscoveredSlotAids
 import com.furwolf.openvowifi.sim.SimAidResolver
 import me.sestk.vowifi.R
 
@@ -67,6 +69,9 @@ fun ConfigScreen(
     state: OpenVoWiFiUiState,
     onUpdateConfig: (VoWiFiConfig, Boolean) -> Unit,
     onReadCard: () -> Unit,
+    onDiscoverAidViaShizuku: () -> Unit,
+    onApplyDiscoveredSlotAids: (DiscoveredSlotAids) -> Unit,
+    onDismissDiscoveredSlotAids: () -> Unit,
     onTestEpdg: () -> Unit,
     onRunSimProbe: () -> Unit,
     onTestEnvelope: (String) -> Unit,
@@ -163,6 +168,13 @@ fun ConfigScreen(
                 ) {
                     Text("读取当前卡")
                 }
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDiscoverAidViaShizuku,
+                    enabled = !state.shizukuQuerying
+                ) {
+                    Text(if (state.shizukuQuerying) "正在通过 Shizuku 读取 AID…" else "通过 Shizuku 获取完整 AID")
+                }
                 if (!canRunDiagnostics) {
                     SettingHint("取消连接或断开后可单独读卡。")
                 }
@@ -232,6 +244,13 @@ fun ConfigScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.error
                         )
+                    }
+                    if (config.usimAidOverride.isNotBlank() || config.isimAidOverride.isNotBlank()) {
+                        TextButton(
+                            onClick = { update(config.copy(usimAidOverride = "", isimAidOverride = "")) }
+                        ) {
+                            Text("清空自定义 AID（恢复自动匹配）")
+                        }
                     }
                 }
                 Button(
@@ -303,6 +322,13 @@ fun ConfigScreen(
 
     if (showSetup) CardSetupDialog(appInfo.signingFingerprints, onDismiss = { showSetup = false })
     if (showHelp) ConnectionHelpDialog(onDismiss = { showHelp = false })
+    if (state.discoveredSlotAids.isNotEmpty()) {
+        DiscoveredSlotAidDialog(
+            slots = state.discoveredSlotAids,
+            onSelect = onApplyDiscoveredSlotAids,
+            onDismiss = onDismissDiscoveredSlotAids
+        )
+    }
 }
 
 @Composable
@@ -430,4 +456,57 @@ private fun HelpNote(title: String, text: String) {
         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(text)
     }
+}
+
+@Composable
+private fun DiscoveredSlotAidDialog(
+    slots: List<DiscoveredSlotAids>,
+    onSelect: (DiscoveredSlotAids) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择要填入的卡槽 AID") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("通过 Shizuku 读取到多个在位卡槽，点选即可自动填入并重新读卡：", style = MaterialTheme.typography.bodySmall)
+                for (slot in slots) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(slot) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, colors.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(slot.displayLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            if (slot.usimAid.isNotBlank()) {
+                                Text(
+                                    text = "USIM: ${slot.usimAid}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            if (slot.isimAid.isNotBlank()) {
+                                Text(
+                                    text = "ISIM: ${slot.isimAid}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }

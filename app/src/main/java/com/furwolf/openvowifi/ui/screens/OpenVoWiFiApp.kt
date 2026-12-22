@@ -79,6 +79,7 @@ import com.furwolf.openvowifi.data.SmsMessageEntity
 import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
+import com.furwolf.openvowifi.sim.DiscoveredSlotAids
 import kotlinx.coroutines.delay
 import me.sestk.vowifi.R
 import java.util.Locale
@@ -101,6 +102,8 @@ data class OpenVoWiFiUiState(
     val cardInfoText: String = "点击下方「读取当前卡」查看当前激活的 SIM / eSIM 信息",
     val defaultEpdgHint: String = "",
     val config: VoWiFiConfig = VoWiFiConfig(),
+    val shizukuQuerying: Boolean = false,
+    val discoveredSlotAids: List<DiscoveredSlotAids> = emptyList(),
     val hasNotifPermission: Boolean = true,
     val hasMicPermission: Boolean = true,
     val logLines: List<String> = emptyList()
@@ -124,6 +127,9 @@ interface OpenVoWiFiActions {
     fun onMinimizeCall(minimized: Boolean)
     fun onUpdateConfig(config: VoWiFiConfig, showToast: Boolean)
     fun onReadCard()
+    fun onDiscoverAidViaShizuku()
+    fun onApplyDiscoveredSlotAids(slot: DiscoveredSlotAids)
+    fun onDismissDiscoveredSlotAids()
     fun onTestEpdg()
     fun onRunSimProbe()
     fun onTestEnvelope(plmn: String)
@@ -266,6 +272,9 @@ fun OpenVoWiFiApp(
                             state = state,
                             onUpdateConfig = actions::onUpdateConfig,
                             onReadCard = actions::onReadCard,
+                            onDiscoverAidViaShizuku = actions::onDiscoverAidViaShizuku,
+                            onApplyDiscoveredSlotAids = actions::onApplyDiscoveredSlotAids,
+                            onDismissDiscoveredSlotAids = actions::onDismissDiscoveredSlotAids,
                             onTestEpdg = actions::onTestEpdg,
                             onRunSimProbe = actions::onRunSimProbe,
                             onTestEnvelope = actions::onTestEnvelope,

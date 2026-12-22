@@ -24,12 +24,15 @@ import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.ike.IkeV2EpdgClient
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
+import com.furwolf.openvowifi.sim.DiscoveredSlotAids
 import com.furwolf.openvowifi.sim.OmapiUsimClient
+import com.furwolf.openvowifi.sim.ShizukuAidDiscovery
 import com.furwolf.openvowifi.sim.SimProbeEngine
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiActions
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiApp
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiUiState
 import com.furwolf.openvowifi.ui.theme.OpenVoWiFiTheme
+import rikka.shizuku.Shizuku
 
 class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
@@ -43,6 +46,17 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     private var pendingNotificationAnswer: Pair<String, String>? = null
     private var resumed = false
     private var afterMicrophoneGrant: (() -> Unit)? = null
+
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode != ShizukuAidDiscovery.REQUEST_CODE_PERMISSION) return@OnRequestPermissionResultListener
+        runOnUiThread {
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                executeShizukuAidDiscovery()
+            } else {
+                Toast.makeText(this, "未授予 Shizuku 权限", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -197,6 +211,18 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             runReadProfile()
         }
 
+        override fun onDiscoverAidViaShizuku() {
+            requestShizukuAidDiscovery()
+        }
+
+        override fun onApplyDiscoveredSlotAids(slot: DiscoveredSlotAids) {
+            applyDiscoveredSlot(slot)
+        }
+
+        override fun onDismissDiscoveredSlotAids() {
+            uiState = uiState.copy(discoveredSlotAids = emptyList())
+        }
+
         override fun onTestEpdg() {
             runTestEpdg()
         }
@@ -243,6 +269,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         repo = SmsRepository(this)
         callLogRepo = CallLogRepository(this)
         uiState = uiState.copy(config = repo.loadConfig())
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         setContent {
             OpenVoWiFiTheme {
@@ -304,6 +331,11 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     override fun onStop() {
         super.onStop()
         VoWiFiForegroundService.removeListener(this)
+    }
+
+    override fun onDestroy() {
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
+        super.onDestroy()
     }
 
     // =========================================================================
@@ -472,6 +504,67 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         } else true
         val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         uiState = uiState.copy(hasNotifPermission = notifOk, hasMicPermission = micOk)
+    }
+
+    private fun requestShizukuAidDiscovery() {
+        if (uiState.shizukuQuerying) return
+        when (val status = ShizukuAidDiscovery.checkStatus()) {
+            ShizukuAidDiscovery.Status.NotRunning -> {
+                Toast.makeText(this, "Shizuku 未运行，请先在 Shizuku 中启动无线调试服务", Toast.LENGTH_LONG).show()
+            }
+            ShizukuAidDiscovery.Status.PermissionRequired -> {
+                runCatching { ShizukuAidDiscovery.requestPermission() }.onFailure {
+                    Toast.makeText(this, "请求 Shizuku 权限失败：${it.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+            is ShizukuAidDiscovery.Status.Error -> {
+                Toast.makeText(this, status.message, Toast.LENGTH_LONG).show()
+            }
+            ShizukuAidDiscovery.Status.Ready -> executeShizukuAidDiscovery()
+        }
+    }
+
+    private fun executeShizukuAidDiscovery() {
+        if (uiState.shizukuQuerying) return
+        uiState = uiState.copy(shizukuQuerying = true)
+        Thread {
+            val result = ShizukuAidDiscovery.querySlotAids()
+            runOnUiThread {
+                uiState = uiState.copy(shizukuQuerying = false)
+                when (result) {
+                    is ShizukuAidDiscovery.QueryResult.Success -> {
+                        if (result.slots.size == 1) {
+                            applyDiscoveredSlot(result.slots.first())
+                        } else {
+                            uiState = uiState.copy(discoveredSlotAids = result.slots)
+                        }
+                    }
+                    is ShizukuAidDiscovery.QueryResult.Failure -> {
+                        VoWiFiForegroundService.appendGlobalLog("⚠️ Shizuku 读取 AID 失败：${result.message}")
+                        Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun applyDiscoveredSlot(slot: DiscoveredSlotAids) {
+        val next = uiState.config.copy(
+            usimAidOverride = slot.usimAid,
+            isimAidOverride = slot.isimAid
+        )
+        uiState = uiState.copy(config = next, discoveredSlotAids = emptyList())
+        repo.saveConfig(next)
+        VoWiFiForegroundService.appendGlobalLog(
+            buildString {
+                append("✅ Shizuku 已读取 ${slot.displayLabel}：USIM=${slot.usimAid.ifBlank { "(无)" }}")
+                if (slot.isimAid.isNotBlank()) append("，ISIM=${slot.isimAid}")
+            }
+        )
+        Toast.makeText(this, "已填入 ${slot.displayLabel} 完整 AID", Toast.LENGTH_SHORT).show()
+        if (VoWiFiForegroundService.currentState == VoWiFiForegroundService.ConnState.OFFLINE) {
+            runReadProfile()
+        }
     }
 
     private fun runReadProfile() {
