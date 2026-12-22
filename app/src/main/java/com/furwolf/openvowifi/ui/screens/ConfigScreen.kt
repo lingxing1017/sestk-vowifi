@@ -364,8 +364,13 @@ fun ConfigScreen(
                                             else -> colors.onErrorContainer
                                         }
                                     ) {
+                                        val rowBadge = if (ok) {
+                                            state.socks5Probe.badgeText.removePrefix("UDP ")
+                                        } else {
+                                            state.socks5Probe.badgeText
+                                        }
                                         Text(
-                                            text = state.socks5Probe.badgeText,
+                                            text = rowBadge,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Medium,
