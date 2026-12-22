@@ -7,7 +7,6 @@ import com.furwolf.openvowifi.util.HexUtils
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
-import java.net.DatagramPacket
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -142,12 +141,13 @@ class EspTunnel(
     fun start() {
         if (!state.compareAndSet(State.NEW, State.RUNNING)) return
         try {
-            live.socket.soTimeout = 1000
+            live.transport.setSoTimeout(1000)
         } catch (e: IOException) {
             breakTunnel("ESP socket 无法开始接收: ${e.message}")
             return
         }
-        log("    ESP 底层参数: ePDG=${live.remoteAddr.hostAddress}:${live.remotePort}, nonEspMarker=${live.useNonEspMarkerForIke}, Child=${live.childKeys.suite}")
+        val proxySuffix = if (live.transport.isProxied) ", 代理=${live.transport.routeSummary}" else ""
+        log("    ESP 底层参数: ePDG=${live.remoteAddr.hostAddress}:${live.remotePort}, nonEspMarker=${live.useNonEspMarkerForIke}, Child=${live.childKeys.suite}$proxySuffix")
 
         if (live.useNonEspMarkerForIke) {
             keepaliveThread = Thread({
@@ -170,15 +170,13 @@ class EspTunnel(
 
     private fun receiveLoop() {
         val buf = ByteArray(65535) // Never silently truncate an outer ESP datagram at 8 KiB.
-        val dp = DatagramPacket(buf, buf.size)
         var failures = 0
         try {
             while (state.get() == State.RUNNING) {
                 reassembly.expire()
                 innerSipSas.expire()
-                try {
-                    dp.length = buf.size
-                    live.socket.receive(dp)
+                val received = try {
+                    live.transport.receive(buf)
                 } catch (_: SocketTimeoutException) {
                     failures = 0 // expected, healthy idle polling
                     continue
@@ -195,7 +193,7 @@ class EspTunnel(
                 failures = 0
                 if (state.get() != State.RUNNING) break
                 try {
-                    handleIncomingWirePacket(buf.copyOf(dp.length))
+                    handleIncomingWirePacket(buf.copyOf(received.length))
                 } catch (e: Exception) {
                     if (state.get() == State.RUNNING) log("⚠️ ESP 入站包处理失败: ${e.javaClass.simpleName}: ${e.message}")
                 }
@@ -208,7 +206,7 @@ class EspTunnel(
     }
 
     private fun isFatalSocketError(error: IOException): Boolean {
-        if (live.socket.isClosed) return true
+        if (live.transport.isClosed) return true
         var cause: Throwable? = error
         repeat(8) {
             val current = cause ?: return false
@@ -492,7 +490,7 @@ class EspTunnel(
     private fun sendRawWire(bytes: ByteArray, reportSocketFailure: Boolean = true) {
         try {
             synchronized(wireSendLock) {
-                live.socket.send(DatagramPacket(bytes, bytes.size, live.remoteAddr, live.remotePort))
+                live.transport.send(bytes, bytes.size, live.remoteAddr, live.remotePort)
             }
         } catch (e: IOException) {
             if (reportSocketFailure && isFatalSocketError(e)) {
@@ -1270,7 +1268,7 @@ class EspTunnel(
         keepaliveThread = null
         if (keepalive !== Thread.currentThread()) keepalive?.interrupt()
         try {
-            live.socket.close()
+            live.transport.close()
         } finally {
             reassembly.close()
             innerSipSas.close()

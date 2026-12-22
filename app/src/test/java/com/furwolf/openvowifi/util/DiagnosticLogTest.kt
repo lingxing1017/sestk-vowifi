@@ -15,11 +15,13 @@ class DiagnosticLogTest {
 
     @Test fun stripsNumberRawCardDataAndAuthenticationMaterial() {
         val log = "IMSI=001010123456789 SIP=sip:+447700900123@ims.example\n" +
-            "  RAND = abcdabcdabcdabcd\nGetEID SW=9000 raw=ABCD1234ABCD1234"
+            "  RAND = abcdabcdabcdabcd\nGetEID SW=9000 raw=ABCD1234ABCD1234\n" +
+            "  password: mySecretProxyPass\nsocks5://alice:hunter2@proxy.example:1080"
         val display = DiagnosticLog.forDisplay(log)
-        for (privateValue in listOf("001010123456789", "447700900123", "abcdabcdabcdabcd", "ABCD1234ABCD1234")) {
+        for (privateValue in listOf("001010123456789", "447700900123", "abcdabcdabcdabcd", "ABCD1234ABCD1234", "mySecretProxyPass", "alice", "hunter2")) {
             assertFalse(display.contains(privateValue))
         }
         assertTrue(display.contains("SW=9000"))
+        assertTrue(display.contains("socks5://[已隐藏]@proxy.example:1080"))
     }
 }

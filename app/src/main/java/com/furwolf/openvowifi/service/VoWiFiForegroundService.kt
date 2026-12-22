@@ -567,7 +567,7 @@ class VoWiFiForegroundService : Service() {
                 if (!handedOff) {
                     runCatching { sip?.close() }
                     runCatching { tunnel?.close() }
-                    if (tunnel == null) runCatching { live?.socket?.close() }
+                    if (tunnel == null) runCatching { live?.transport?.close() }
                     runCatching { usim?.close() }
                 }
                 releaseWakeLock(wl)

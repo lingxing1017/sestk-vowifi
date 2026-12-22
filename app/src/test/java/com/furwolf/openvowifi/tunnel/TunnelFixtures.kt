@@ -1,7 +1,9 @@
 package com.furwolf.openvowifi.tunnel
 
+import com.furwolf.openvowifi.ike.DirectUdpTransport
 import com.furwolf.openvowifi.ike.IkeCrypto
 import com.furwolf.openvowifi.ike.IkeV2EpdgClient
+import com.furwolf.openvowifi.ike.UdpTransport
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -66,11 +68,19 @@ internal object TunnelFixtures {
     private val v6Source = InetAddress.getByName("2001:db8::2").address
     private val v6Target = InetAddress.getByName("2001:db8::1").address
 
-    fun live(socket: FixtureSocket, marker: Boolean = true, ipv6: Boolean = false): IkeV2EpdgClient.LiveEpdgTunnel {
+    fun live(socket: FixtureSocket, marker: Boolean = true, ipv6: Boolean = false): IkeV2EpdgClient.LiveEpdgTunnel =
+        live(DirectUdpTransport(socket), marker = marker, ipv6 = ipv6)
+
+    fun live(
+        transport: UdpTransport,
+        marker: Boolean = true,
+        ipv6: Boolean = false,
+        remoteAddr: InetAddress = InetAddress.getLoopbackAddress()
+    ): IkeV2EpdgClient.LiveEpdgTunnel {
         val ike = IkeCrypto.NegotiatedIkeSuite(20, 128, 5, 0, 14)
         val child = IkeCrypto.NegotiatedChildSuite(20, 128, 0)
         return IkeV2EpdgClient.LiveEpdgTunnel(
-            socket, InetAddress.getLoopbackAddress(), if (marker) 4500 else 500, marker,
+            transport, remoteAddr, if (marker) 4500 else 500, marker,
             key(8, 9), key(8, 19),
             IkeCrypto.IkeSaKeys(ike, key(32, 29), ByteArray(0), ByteArray(0), key(20, 39), key(20, 59), key(32, 69), key(32, 79)),
             IkeCrypto.ChildSaKeys(child, key(4, 89), key(4, 99), key(20, 109), ByteArray(0), key(20, 129), ByteArray(0)),

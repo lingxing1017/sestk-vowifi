@@ -1,5 +1,8 @@
 package com.furwolf.openvowifi.tunnel
 
+import com.furwolf.openvowifi.ike.Socks5ProxyConfig
+import com.furwolf.openvowifi.ike.Socks5UdpTransport
+import com.furwolf.openvowifi.ike.Socks5UdpTransportTest
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.decryptReply
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.espDelete
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.ikeDelete
@@ -365,6 +368,55 @@ class EspTunnelReliabilityTest {
             val finAck = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
             assertEquals(0x11, finAck.flags)
             assertEquals(5001L + part1.size + part2.size + 1L, finAck.ack)
+        }
+    }
+
+    @Test
+    fun espTunnelRelaysTrafficOverSocks5AndBreaksOnControlDrop() {
+        val epdgAddr = java.net.InetAddress.getByAddress(byteArrayOf(178.toByte(), 250.toByte(), 12, 34))
+        val observedTargets = LinkedBlockingQueue<Pair<String, Int>>()
+        val liveRef = java.util.concurrent.atomic.AtomicReference<com.furwolf.openvowifi.ike.IkeV2EpdgClient.LiveEpdgTunnel>()
+        val sipPayload = sip("via-socks5")
+
+        Socks5UdpTransportTest.MockSocks5Server(
+            requireUser = "uk",
+            requirePass = "secret",
+            udpHandler = { targetAddr, targetPort, _ ->
+                observedTargets.add(targetAddr.hostAddress.orEmpty() to targetPort)
+                val currentLive = liveRef.get() ?: return@MockSocks5Server null
+                outerEsp(currentLive, ipv4(udp(sipPayload), 77), 1)
+            }
+        ).use { server ->
+            val transport = Socks5UdpTransport.connect(
+                Socks5ProxyConfig(
+                    enabled = true,
+                    host = "127.0.0.1",
+                    port = server.tcpPort,
+                    username = "uk",
+                    password = "secret"
+                )
+            )
+            val live = live(transport, remoteAddr = epdgAddr)
+            liveRef.set(live)
+            val brokenReason = LinkedBlockingQueue<String>()
+            val sipRx = LinkedBlockingQueue<ByteArray>()
+
+            EspTunnel(live) {}.use { tunnel ->
+                tunnel.onUdpReceived = { _, _, data, _ -> sipRx.add(data) }
+                tunnel.onTunnelBroken = { reason -> brokenReason.add(reason) }
+                tunnel.start()
+
+                tunnel.sendUdp(31000, 5060, "OPTIONS sip:ims.invalid SIP/2.0\r\n\r\n".toByteArray(), useInnerIpsec = false)
+                val (targetIp, targetPort) = observedTargets.nextFixture()
+                assertEquals("178.250.12.34", targetIp)
+                assertEquals(4500, targetPort)
+                assertArrayEquals(sipPayload, sipRx.nextFixture())
+
+                // Dropping the SOCKS5 TCP control socket must break the ESP tunnel immediately
+                server.dropControlConnection()
+                val reason = brokenReason.nextFixture()
+                assertTrue(reason.contains("ESP socket 接收失败"))
+            }
         }
     }
 }
