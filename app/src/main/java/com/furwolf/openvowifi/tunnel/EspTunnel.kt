@@ -4,6 +4,7 @@ import com.furwolf.openvowifi.ike.IkeCrypto
 import com.furwolf.openvowifi.ike.IkeV2EpdgClient
 import com.furwolf.openvowifi.util.HexUtils
 
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
 import java.net.DatagramPacket
@@ -72,6 +73,9 @@ class EspTunnel(
 
     @Volatile
     var onTcpStreamData: ((conn: TcpConn, data: ByteArray) -> Unit)? = null
+
+    @Volatile
+    var onTcpConnClosed: ((conn: TcpConn) -> Unit)? = null
 
     // 按目标本地端口分发 RTP / RTCP 媒体 UDP（直接走外层 ESP 隧道，不经过内层 SIP IPsec）
     private val mediaUdpListeners = ConcurrentHashMap<Int, (srcIp: InetAddress, srcPort: Int, payload: ByteArray) -> Unit>()
@@ -251,7 +255,14 @@ class EspTunnel(
 
     fun sendUdp(srcPort: Int, dstPort: Int, payload: ByteArray, useInnerIpsec: Boolean) {
         val udpBytes = buildUdpPacket(localIp, pcscfIp, srcPort, dstPort, payload)
-        sendTransportPacket(nextHeader = 17, dstPort = dstPort, transportBytes = udpBytes, useInnerIpsec = useInnerIpsec)
+        sendTransportPacket(
+            nextHeader = 17,
+            srcPort = srcPort,
+            dstPort = dstPort,
+            dstIp = pcscfIp,
+            transportBytes = udpBytes,
+            useInnerIpsec = useInnerIpsec
+        )
     }
 
     /**
@@ -271,14 +282,46 @@ class EspTunnel(
     inner class TcpConn(
         val localPort: Int,
         val remotePort: Int,
-        val useInnerIpsec: Boolean
+        val useInnerIpsec: Boolean,
+        val remoteIp: InetAddress = pcscfIp,
+        val isServerAccepted: Boolean = false
     ) : Closeable {
         @Volatile var connected = false
         @Volatile var resetOrClosed = false
-        var localSeq: Long = (IkeCrypto.random.nextInt(0x3FFFFFFF) + 0x10000).toLong()
+        val initialLocalSeq: Long = (IkeCrypto.random.nextInt(0x3FFFFFFF) + 0x10000).toLong()
+        var localSeq: Long = initialLocalSeq
+        var remoteInitialSeq: Long = 0L
         var remoteSeq: Long = 0L
+        @Volatile var synAckAcknowledged = !isServerAccepted
+        var pendingFinSeq: Long? = null
+        val outOfOrder = LinkedHashMap<Long, ByteArray>()
+        var outOfOrderBytes: Int = 0
         val synLatch = CountDownLatch(1)
         private val sendLock = Any()
+
+        internal fun sendSynAck() {
+            synchronized(sendLock) {
+                val synAck = buildTcpSegment(
+                    srcPort = localPort,
+                    dstPort = remotePort,
+                    seq = initialLocalSeq,
+                    ack = (remoteInitialSeq + 1) and 0xFFFFFFFFL,
+                    flags = 0x12, // SYN + ACK
+                    payload = ByteArray(0),
+                    withMssOption = true,
+                    dstIp = remoteIp
+                )
+                localSeq = (initialLocalSeq + 1) and 0xFFFFFFFFL
+                sendTransportPacket(
+                    nextHeader = 6,
+                    srcPort = localPort,
+                    dstPort = remotePort,
+                    dstIp = remoteIp,
+                    transportBytes = synAck,
+                    useInnerIpsec = useInnerIpsec
+                )
+            }
+        }
 
         fun sendData(data: ByteArray) {
             synchronized(sendLock) {
@@ -294,9 +337,17 @@ class EspTunnel(
                         ack = remoteSeq,
                         flags = 0x18, // PSH + ACK
                         payload = chunk,
-                        withMssOption = false
+                        withMssOption = false,
+                        dstIp = remoteIp
                     )
-                    sendTransportPacket(nextHeader = 6, dstPort = remotePort, transportBytes = tcp, useInnerIpsec = useInnerIpsec)
+                    sendTransportPacket(
+                        nextHeader = 6,
+                        srcPort = localPort,
+                        dstPort = remotePort,
+                        dstIp = remoteIp,
+                        transportBytes = tcp,
+                        useInnerIpsec = useInnerIpsec
+                    )
                     localSeq = (localSeq + chunkLen) and 0xFFFFFFFFL
                     offset += chunkLen
                 }
@@ -312,9 +363,41 @@ class EspTunnel(
                     ack = remoteSeq,
                     flags = 0x10, // ACK
                     payload = ByteArray(0),
-                    withMssOption = false
+                    withMssOption = false,
+                    dstIp = remoteIp
                 )
-                sendTransportPacket(nextHeader = 6, dstPort = remotePort, transportBytes = tcp, useInnerIpsec = useInnerIpsec)
+                sendTransportPacket(
+                    nextHeader = 6,
+                    srcPort = localPort,
+                    dstPort = remotePort,
+                    dstIp = remoteIp,
+                    transportBytes = tcp,
+                    useInnerIpsec = useInnerIpsec
+                )
+            }
+        }
+
+        internal fun sendFinAck() {
+            synchronized(sendLock) {
+                val tcp = buildTcpSegment(
+                    srcPort = localPort,
+                    dstPort = remotePort,
+                    seq = localSeq,
+                    ack = remoteSeq,
+                    flags = 0x11, // FIN + ACK
+                    payload = ByteArray(0),
+                    withMssOption = false,
+                    dstIp = remoteIp
+                )
+                sendTransportPacket(
+                    nextHeader = 6,
+                    srcPort = localPort,
+                    dstPort = remotePort,
+                    dstIp = remoteIp,
+                    transportBytes = tcp,
+                    useInnerIpsec = useInnerIpsec
+                )
+                localSeq = (localSeq + 1) and 0xFFFFFFFFL
             }
         }
 
@@ -322,25 +405,21 @@ class EspTunnel(
             tcpConns.remove("$localPort:$remotePort", this)
             if (connected && !resetOrClosed) {
                 try {
-                    synchronized(sendLock) {
-                        val tcp = buildTcpSegment(
-                            srcPort = localPort,
-                            dstPort = remotePort,
-                            seq = localSeq,
-                            ack = remoteSeq,
-                            flags = 0x11, // FIN + ACK
-                            payload = ByteArray(0),
-                            withMssOption = false
-                        )
-                        sendTransportPacket(nextHeader = 6, dstPort = remotePort, transportBytes = tcp, useInnerIpsec = useInnerIpsec)
-                        localSeq = (localSeq + 1) and 0xFFFFFFFFL
-                    }
+                    sendFinAck()
                 } catch (_: Throwable) {
                 }
             }
+            markClosed()
+        }
+
+        internal fun markClosed() {
             connected = false
             resetOrClosed = true
+            outOfOrder.clear()
+            outOfOrderBytes = 0
+            pendingFinSeq = null
             synLatch.countDown()
+            onTcpConnClosed?.invoke(this)
         }
     }
 
@@ -362,9 +441,17 @@ class EspTunnel(
                     ack = 0,
                     flags = 0x02, // SYN
                     payload = ByteArray(0),
-                    withMssOption = true
+                    withMssOption = true,
+                    dstIp = conn.remoteIp
                 )
-                sendTransportPacket(nextHeader = 6, dstPort = remotePort, transportBytes = syn, useInnerIpsec = useInnerIpsec)
+                sendTransportPacket(
+                    nextHeader = 6,
+                    srcPort = localPort,
+                    dstPort = remotePort,
+                    dstIp = conn.remoteIp,
+                    transportBytes = syn,
+                    useInnerIpsec = useInnerIpsec
+                )
                 if (conn.synLatch.await(timeoutMs / 2, TimeUnit.MILLISECONDS)) {
                     established = conn.connected && state.get() != State.CLOSED
                     return if (established) conn else null
@@ -372,27 +459,32 @@ class EspTunnel(
             }
             return null
         } finally {
-            if (!established || state.get() == State.CLOSED) tcpConns.remove(key, conn)
+            if (!established || state.get() == State.CLOSED) {
+                tcpConns.remove(key, conn)
+                if (!established) conn.markClosed()
+            }
         }
     }
 
     private fun sendTransportPacket(
         nextHeader: Int,
+        srcPort: Int,
         dstPort: Int,
+        dstIp: InetAddress,
         transportBytes: ByteArray,
         useInnerIpsec: Boolean
     ) {
-        val outbound = if (useInnerIpsec) innerSipSas.nextOutbound(dstPort) else null
+        val outbound = if (useInnerIpsec) innerSipSas.nextOutbound(dstPort, srcPort) else null
         if (outbound != null) {
             val innerEsp = wrapInnerSipEsp(outbound.sa, outbound.spi, outbound.sequence, transportBytes, nextHeader)
-            sendInnerIpPayload(protocol = 50, payload = innerEsp)
+            sendInnerIpPayload(protocol = 50, payload = innerEsp, dstIp = dstIp)
         } else {
-            sendInnerIpPayload(protocol = nextHeader, payload = transportBytes)
+            sendInnerIpPayload(protocol = nextHeader, payload = transportBytes, dstIp = dstIp)
         }
     }
 
-    private fun sendInnerIpPayload(protocol: Int, payload: ByteArray) {
-        val innerIpBytes = wrapIpHeader(localIp, pcscfIp, protocol = protocol, payload = payload)
+    private fun sendInnerIpPayload(protocol: Int, payload: ByteArray, dstIp: InetAddress = pcscfIp) {
+        val innerIpBytes = wrapIpHeader(localIp, dstIp, protocol = protocol, payload = payload)
         val outerEsp = wrapOuterEsp(innerIpBytes, nextHeader = if (isIpv6) 41 else 4)
         sendRawWire(outerEsp)
     }
@@ -567,19 +659,27 @@ class EspTunnel(
                 }
             }
             17 -> deliverUdp(source, payload, viaInnerIpsec = false)
-            6 -> deliverTcp(payload, viaInnerIpsec = false)
+            6 -> deliverTcp(source, payload, viaInnerIpsec = false)
             50 -> {
                 if (payload.size < 8) return
-                val (innerNext, innerData) = innerSipSas.receive(readInt32(payload, 0), readInt32(payload, 4)) { sa ->
+                val spi = readInt32(payload, 0)
+                val seq = readInt32(payload, 4)
+                val decoded = innerSipSas.receive(spi, seq) { sa ->
                     try {
                         unwrapInnerSipEsp(sa, payload)
                     } catch (_: Exception) {
                         null // this SPI candidate did not authenticate/decode; try the retained generation
                     }
-                } ?: return
+                }
+                if (decoded == null) {
+                    val spiLabel = innerSipSas.describeInboundSpi(spi)
+                    log("    [RX-InnerESP] 内层 SIP ESP 丢弃 (${payload.size}B, target=$spiLabel, seq=${seq.toLong() and 0xFFFFFFFFL})")
+                    return
+                }
+                val (innerNext, innerData) = decoded
                 when (innerNext) {
                     17 -> deliverUdp(source, innerData, viaInnerIpsec = true)
-                    6 -> deliverTcp(innerData, viaInnerIpsec = true)
+                    6 -> deliverTcp(source, innerData, viaInnerIpsec = true)
                 }
             }
             else -> log("    [RX] 内层 IPv$version from ${source.hostAddress} proto=$protocol (${payload.size}B)")
@@ -606,7 +706,7 @@ class EspTunnel(
         }
     }
 
-    private fun deliverTcp(tcpPkt: ByteArray, viaInnerIpsec: Boolean) {
+    private fun deliverTcp(source: InetAddress, tcpPkt: ByteArray, viaInnerIpsec: Boolean) {
         if (tcpPkt.size < 20) return
         val srcPort = readUInt16(tcpPkt, 0)
         val dstPort = readUInt16(tcpPkt, 2)
@@ -617,42 +717,44 @@ class EspTunnel(
         val payload = if (dataOffset in 20..tcpPkt.size) tcpPkt.copyOfRange(dataOffset, tcpPkt.size) else ByteArray(0)
 
         val key = "$dstPort:$srcPort"
+        val isPureSyn = (flags and 0x02) != 0 && (flags and 0x10) == 0
         val conn = tcpConns[key]
-        if (conn == null) {
-            // 若服务端主动向 clientPortS 发起 TCP SYN（某些 IMS 通过 TCP 推送 MT SMS），自动接受建链！
-            if ((flags and 0x02) != 0 && (flags and 0x10) == 0) {
+
+        // 若服务端主动向 clientPortS 发起 TCP SYN（某些 IMS 通过 TCP 推送 MT SMS / 来电），自动接受并处理重传/新连接
+        if (isPureSyn) {
+            if (conn == null) {
                 log("    [RX-TCP] 收到 P-CSCF 主动 TCP SYN ($srcPort -> $dstPort, innerIPsec=$viaInnerIpsec)，自动接受")
-                val inConn = TcpConn(dstPort, srcPort, viaInnerIpsec).apply {
-                    remoteSeq = (peerSeq + 1) and 0xFFFFFFFFL
-                    connected = true
-                }
-                tcpConns[key] = inConn
-                if (state.get() == State.CLOSED) {
-                    tcpConns.remove(key, inConn)
-                    return
-                }
-                val synAck = buildTcpSegment(
-                    srcPort = dstPort,
-                    dstPort = srcPort,
-                    seq = inConn.localSeq,
-                    ack = inConn.remoteSeq,
-                    flags = 0x12, // SYN + ACK
-                    payload = ByteArray(0),
-                    withMssOption = true
-                )
-                inConn.localSeq = (inConn.localSeq + 1) and 0xFFFFFFFFL
-                sendTransportPacket(6, srcPort, synAck, viaInnerIpsec)
+                acceptIncomingTcpSyn(key, dstPort, srcPort, source, viaInnerIpsec, peerSeq)
+                return
+            }
+            if (conn.isServerAccepted && conn.useInnerIpsec == viaInnerIpsec &&
+                peerSeq == conn.remoteInitialSeq && !conn.synAckAcknowledged
+            ) {
+                log("    [RX-TCP] 收到 P-CSCF 重传 TCP SYN ($srcPort -> $dstPort, innerIPsec=$viaInnerIpsec)，重发 SYN-ACK")
+                conn.sendSynAck()
+                return
+            }
+            if (conn.isServerAccepted && peerSeq == conn.remoteInitialSeq && conn.synAckAcknowledged) {
+                conn.sendAck()
+                return
+            }
+            if (conn.isServerAccepted || !conn.connected) {
+                log("    [RX-TCP] 收到 P-CSCF 新 TCP SYN ($srcPort -> $dstPort, innerIPsec=$viaInnerIpsec)，替换旧连接并接受")
+                tcpConns.remove(key, conn)
+                conn.markClosed()
+                acceptIncomingTcpSyn(key, dstPort, srcPort, source, viaInnerIpsec, peerSeq)
+                return
             }
             return
         }
 
+        if (conn == null) return
+
         // RST
         if ((flags and 0x04) != 0) {
             log("    [RX-TCP] 收到 RST ($srcPort -> $dstPort)")
-            conn.connected = false
-            conn.resetOrClosed = true
-            conn.synLatch.countDown()
-            tcpConns.remove(key)
+            tcpConns.remove(key, conn)
+            conn.markClosed()
             return
         }
 
@@ -661,6 +763,7 @@ class EspTunnel(
             val expectedAck = (conn.localSeq + 1) and 0xFFFFFFFFL
             if (peerAck == expectedAck) {
                 conn.localSeq = expectedAck
+                conn.remoteInitialSeq = peerSeq
                 conn.remoteSeq = (peerSeq + 1) and 0xFFFFFFFFL
                 conn.connected = true
                 conn.sendAck()
@@ -669,26 +772,116 @@ class EspTunnel(
             return
         }
 
-        // 数据段
+        // 服务端主动建链的三次握手完成 ACK（可能同时携带数据或 FIN）
+        if (conn.isServerAccepted && !conn.synAckAcknowledged && (flags and 0x10) != 0 && peerAck == conn.localSeq) {
+            conn.synAckAcknowledged = true
+            log("    [RX-TCP] P-CSCF 主动 TCP 握手完成 ($srcPort -> $dstPort)")
+        }
+
+        // 数据段（支持重叠裁剪与有限乱序缓存）
         if (payload.isNotEmpty()) {
-            if (peerSeq == conn.remoteSeq) {
-                conn.remoteSeq = (conn.remoteSeq + payload.size) and 0xFFFFFFFFL
-                conn.sendAck()
-                onTcpStreamData?.invoke(conn, payload)
-            } else {
-                // 重传或乱序，补发当前 ACK
-                conn.sendAck()
+            val delivered = acceptTcpPayload(conn, peerSeq, payload)
+            conn.sendAck()
+            if (delivered.isNotEmpty()) {
+                if (conn.isServerAccepted) {
+                    log("    [RX-TCP] 收到服务端数据 (${delivered.size}B, $srcPort -> $dstPort)")
+                }
+                onTcpStreamData?.invoke(conn, delivered)
+            } else if (conn.isServerAccepted) {
+                log("    [RX-TCP] 收到乱序或重复分段 (${payload.size}B, $srcPort -> $dstPort)，已补发 ACK")
             }
         }
 
-        // FIN
+        // FIN（等待所有前置数据收齐后再关闭，并回复 FIN+ACK 避免对端滞留 FIN_WAIT_2）
         if ((flags and 0x01) != 0) {
-            conn.remoteSeq = (conn.remoteSeq + 1) and 0xFFFFFFFFL
-            conn.sendAck()
-            conn.resetOrClosed = true
-            conn.connected = false
-            tcpConns.remove(key)
+            val finSeq = (peerSeq + payload.size) and 0xFFFFFFFFL
+            if (seqDiff(finSeq, conn.remoteSeq) >= 0) {
+                conn.pendingFinSeq = finSeq
+            }
         }
+        val finSeq = conn.pendingFinSeq
+        if (finSeq != null && finSeq == conn.remoteSeq) {
+            conn.remoteSeq = (conn.remoteSeq + 1) and 0xFFFFFFFFL
+            conn.sendFinAck()
+            tcpConns.remove(key, conn)
+            conn.markClosed()
+            log("    [RX-TCP] 收到 FIN ($srcPort -> $dstPort)，已回复 FIN-ACK 并关闭")
+        }
+    }
+
+    private fun acceptIncomingTcpSyn(
+        key: String,
+        localPort: Int,
+        remotePort: Int,
+        remoteIp: InetAddress,
+        viaInnerIpsec: Boolean,
+        peerSeq: Long
+    ) {
+        val inConn = TcpConn(
+            localPort = localPort,
+            remotePort = remotePort,
+            useInnerIpsec = viaInnerIpsec,
+            remoteIp = remoteIp,
+            isServerAccepted = true
+        ).apply {
+            remoteInitialSeq = peerSeq
+            remoteSeq = (peerSeq + 1) and 0xFFFFFFFFL
+            connected = true
+        }
+        tcpConns[key] = inConn
+        if (state.get() == State.CLOSED) {
+            tcpConns.remove(key, inConn)
+            inConn.markClosed()
+            return
+        }
+        inConn.sendSynAck()
+    }
+
+    private fun seqDiff(a: Long, b: Long): Int = ((a - b) and 0xFFFFFFFFL).toInt()
+
+    private fun acceptTcpPayload(conn: TcpConn, peerSeq: Long, payload: ByteArray): ByteArray {
+        val diff = seqDiff(peerSeq, conn.remoteSeq)
+        if (diff > 0) {
+            val existing = conn.outOfOrder[peerSeq]
+            val delta = payload.size - (existing?.size ?: 0)
+            if (diff <= MAX_TCP_OOO_BYTES &&
+                (existing != null || conn.outOfOrder.size < MAX_TCP_OOO_SEGMENTS) &&
+                delta > 0 &&
+                conn.outOfOrderBytes + delta <= MAX_TCP_OOO_BYTES
+            ) {
+                conn.outOfOrder[peerSeq] = payload
+                conn.outOfOrderBytes += delta
+            }
+            return ByteArray(0)
+        }
+
+        if (diff <= -payload.size) return ByteArray(0)
+        val skip = -diff
+        val out = ByteArrayOutputStream(payload.size - skip)
+        out.write(payload, skip, payload.size - skip)
+        conn.remoteSeq = (conn.remoteSeq + (payload.size - skip)) and 0xFFFFFFFFL
+
+        while (conn.outOfOrder.isNotEmpty()) {
+            var nextKey: Long? = null
+            var nextSeg: ByteArray? = null
+            for ((seqKey, seg) in conn.outOfOrder) {
+                if (seqDiff(seqKey, conn.remoteSeq) <= 0) {
+                    nextKey = seqKey
+                    nextSeg = seg
+                    break
+                }
+            }
+            if (nextKey == null || nextSeg == null) break
+            conn.outOfOrder.remove(nextKey)
+            conn.outOfOrderBytes -= nextSeg.size
+            val segDiff = seqDiff(nextKey, conn.remoteSeq)
+            if (segDiff > -nextSeg.size) {
+                val segSkip = -segDiff
+                out.write(nextSeg, segSkip, nextSeg.size - segSkip)
+                conn.remoteSeq = (conn.remoteSeq + (nextSeg.size - segSkip)) and 0xFFFFFFFFL
+            }
+        }
+        return out.toByteArray()
     }
 
     // =========================================================================
@@ -978,7 +1171,8 @@ class EspTunnel(
         ack: Long,
         flags: Int,
         payload: ByteArray,
-        withMssOption: Boolean
+        withMssOption: Boolean,
+        dstIp: InetAddress = pcscfIp
     ): ByteArray {
         val hdrLen = if (withMssOption) 24 else 20
         val seg = ByteArray(hdrLen + payload.size)
@@ -998,7 +1192,7 @@ class EspTunnel(
         if (payload.isNotEmpty()) {
             System.arraycopy(payload, 0, seg, hdrLen, payload.size)
         }
-        val csum = transportChecksum(localIp, pcscfIp, 6, seg)
+        val csum = transportChecksum(localIp, dstIp, 6, seg)
         writeUInt16(seg, 16, csum)
         return seg
     }
@@ -1082,16 +1276,14 @@ class EspTunnel(
             innerSipSas.close()
             mediaUdpListeners.clear()
             pingLatch?.countDown()
-            tcpConns.values.forEach {
-                it.connected = false
-                it.resetOrClosed = true
-                it.synLatch.countDown()
-            }
+            tcpConns.values.toList().forEach { it.markClosed() }
             tcpConns.clear()
         }
     }
 
     private companion object {
+        const val MAX_TCP_OOO_SEGMENTS = 32
+        const val MAX_TCP_OOO_BYTES = 64 * 1024
         val FATAL_SOCKET_MESSAGES = listOf(
             "ECONNABORTED", "connection aborted", "connection abort",
             "socket closed", "socket is closed", "EBADF", "ENOTSOCK", "bad file descriptor"

@@ -121,20 +121,103 @@ internal object TunnelFixtures {
         return ip + headers + payload
     }
 
-    fun innerEsp(sa: EspTunnel.InnerSipIpsecSa, transport: ByteArray, seq: Int): ByteArray {
-        val header = ByteBuffer.allocate(8).putInt(sa.clientSpiC.toInt()).putInt(seq).array()
+    data class OutboundInnerTcp(
+        val innerSpi: Long,
+        val innerSeq: Int,
+        val srcPort: Int,
+        val dstPort: Int,
+        val seq: Long,
+        val ack: Long,
+        val flags: Int,
+        val payload: ByteArray
+    )
+
+    fun tcp(
+        srcPort: Int,
+        dstPort: Int,
+        seq: Long,
+        ack: Long,
+        flags: Int,
+        payload: ByteArray = ByteArray(0)
+    ): ByteArray {
+        val seg = ByteBuffer.allocate(20 + payload.size)
+            .putShort(srcPort.toShort())
+            .putShort(dstPort.toShort())
+            .putInt(seq.toInt())
+            .putInt(ack.toInt())
+            .put((5 shl 4).toByte())
+            .put(flags.toByte())
+            .putShort(32768.toShort())
+            .putShort(0)
+            .putShort(0)
+            .put(payload)
+            .array()
+        val pseudo = ByteBuffer.allocate(12).put(v4Source).put(v4Target).put(0).put(6).putShort(seg.size.toShort()).array()
+        ByteBuffer.wrap(seg).putShort(16, checksum(pseudo + seg).toShort())
+        return seg
+    }
+
+    fun innerEsp(
+        sa: EspTunnel.InnerSipIpsecSa,
+        transport: ByteArray,
+        seq: Int,
+        spi: Long = sa.clientSpiC,
+        nextHeader: Int = 17
+    ): ByteArray {
+        val header = ByteBuffer.allocate(8).putInt(spi.toInt()).putInt(seq).array()
         val encrypted = if (sa.ealg == "null") {
-            espPlain(transport, 17, 4)
+            espPlain(transport, nextHeader, 4)
         } else {
             val iv = ByteBuffer.allocate(16).putInt(0x9a02_f305.toInt()).putInt(seq).putLong(0x92L).array()
             val cipher = Cipher.getInstance("AES/CBC/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(sa.ck, "AES"), IvParameterSpec(iv))
-            iv + cipher.doFinal(espPlain(transport, 17, 16))
+            iv + cipher.doFinal(espPlain(transport, nextHeader, 16))
         }
         val body = header + encrypted
         val mac = Mac.getInstance("HmacSHA1")
         mac.init(SecretKeySpec(sa.ik.copyOf(20), "HmacSHA1"))
         return body + mac.doFinal(body).copyOf(12)
+    }
+
+    fun unwrapOutboundInnerTcp(
+        live: IkeV2EpdgClient.LiveEpdgTunnel,
+        sa: EspTunnel.InnerSipIpsecSa,
+        wire: ByteArray
+    ): OutboundInnerTcp {
+        // Outer ESP GCM uses childKeys.encrI (client outbound)
+        val outerHdr = wire.copyOfRange(0, 8)
+        val iv = wire.copyOfRange(8, 16)
+        val key = live.childKeys.encrI.copyOf(16)
+        val nonce = live.childKeys.encrI.copyOfRange(16, 20) + iv
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(outerHdr)
+        val outerPlain = cipher.doFinal(wire.copyOfRange(16, wire.size))
+        val outerPad = outerPlain[outerPlain.size - 2].toInt() and 0xff
+        val innerIp = outerPlain.copyOfRange(0, outerPlain.size - 2 - outerPad)
+        val ipHdrLen = (innerIp[0].toInt() and 0x0f) * 4
+        check((innerIp[9].toInt() and 0xff) == 50) { "Expected inner ESP (proto=50)" }
+        val innerEsp = innerIp.copyOfRange(ipHdrLen, innerIp.size)
+        val bodyLen = innerEsp.size - 12
+        val mac = Mac.getInstance("HmacSHA1")
+        mac.init(SecretKeySpec(sa.ik.copyOf(20), "HmacSHA1"))
+        val expectedIcv = mac.doFinal(innerEsp.copyOfRange(0, bodyLen)).copyOf(12)
+        check(expectedIcv.contentEquals(innerEsp.copyOfRange(bodyLen, innerEsp.size))) { "Inner ESP ICV mismatch" }
+        val innerSpi = ByteBuffer.wrap(innerEsp, 0, 4).int.toLong() and 0xffffffffL
+        val innerSeq = ByteBuffer.wrap(innerEsp, 4, 4).int
+        val innerPlain = innerEsp.copyOfRange(8, bodyLen)
+        val innerPad = innerPlain[innerPlain.size - 2].toInt() and 0xff
+        check((innerPlain[innerPlain.size - 1].toInt() and 0xff) == 6) { "Expected TCP (nextHeader=6)" }
+        val tcp = innerPlain.copyOfRange(0, innerPlain.size - 2 - innerPad)
+        val bb = ByteBuffer.wrap(tcp)
+        val srcPort = bb.short.toInt() and 0xffff
+        val dstPort = bb.short.toInt() and 0xffff
+        val seq = bb.int.toLong() and 0xffffffffL
+        val ack = bb.int.toLong() and 0xffffffffL
+        val dataOffset = ((tcp[12].toInt() ushr 4) and 0x0f) * 4
+        val flags = tcp[13].toInt() and 0xff
+        val payload = tcp.copyOfRange(dataOffset, tcp.size)
+        return OutboundInnerTcp(innerSpi, innerSeq, srcPort, dstPort, seq, ack, flags, payload)
     }
 
     fun outerEsp(live: IkeV2EpdgClient.LiveEpdgTunnel, ip: ByteArray, seq: Int, next: Int = 4): ByteArray {

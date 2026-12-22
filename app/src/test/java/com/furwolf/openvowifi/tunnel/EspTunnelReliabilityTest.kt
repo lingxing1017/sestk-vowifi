@@ -12,7 +12,9 @@ import com.furwolf.openvowifi.tunnel.TunnelFixtures.key
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.live
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.outerEsp
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.sip
+import com.furwolf.openvowifi.tunnel.TunnelFixtures.tcp
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.udp
+import com.furwolf.openvowifi.tunnel.TunnelFixtures.unwrapOutboundInnerTcp
 import java.io.IOException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -227,6 +229,142 @@ class EspTunnelReliabilityTest {
             assertTrue(socket.isClosed)
             assertNull(broken.poll(200, TimeUnit.MILLISECONDS))
             assertTrue(socket.sent.isEmpty())
+        }
+    }
+
+    @Test
+    fun passiveIncomingTcpResendsSynAckOnRetransmittedSynAndDeliversData() {
+        val socket = FixtureSocket()
+        val live = live(socket)
+        EspTunnel(live) {}.use { tunnel ->
+            val sa = innerSa(31).copy(serverPortC = 9950, serverPortS = 9900)
+            tunnel.innerSipSa = sa
+            val received = LinkedBlockingQueue<ByteArray>()
+            tunnel.onTcpStreamData = { _, data -> received.add(data) }
+            var outerSeq = 1
+            var innerSeq = 1
+            fun enqueuePeerTcp(seq: Long, ack: Long, flags: Int, payload: ByteArray = ByteArray(0)) {
+                val seg = tcp(srcPort = 9950, dstPort = sa.clientPortS, seq = seq, ack = ack, flags = flags, payload = payload)
+                val esp = innerEsp(sa, seg, innerSeq++, spi = sa.clientSpiS, nextHeader = 6)
+                socket.enqueue(outerEsp(live, ipv4(esp, outerSeq, protocol = 50), outerSeq++))
+            }
+
+            tunnel.start()
+            enqueuePeerTcp(seq = 1000L, ack = 0L, flags = 0x02) // initial SYN
+            val synAck1 = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            assertEquals(sa.serverSpiC, synAck1.innerSpi)
+            assertEquals(sa.clientPortS, synAck1.srcPort)
+            assertEquals(9950, synAck1.dstPort)
+            assertEquals(0x12, synAck1.flags)
+            assertEquals(1001L, synAck1.ack)
+
+            // Simulate first SYN-ACK lost in transit: peer retransmits SYN with same ISN
+            enqueuePeerTcp(seq = 1000L, ack = 0L, flags = 0x02)
+            val synAck2 = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            assertEquals(sa.serverSpiC, synAck2.innerSpi)
+            assertEquals(0x12, synAck2.flags)
+            assertEquals(synAck1.seq, synAck2.seq)
+            assertEquals(1001L, synAck2.ack)
+
+            val smsMsg = "MESSAGE sip:user@10.0.0.1:31001;transport=tcp SIP/2.0\r\nContent-Length: 2\r\n\r\nOK".toByteArray()
+            enqueuePeerTcp(seq = 1001L, ack = synAck1.seq + 1L, flags = 0x10) // handshake ACK
+            enqueuePeerTcp(seq = 1001L, ack = synAck1.seq + 1L, flags = 0x18, payload = smsMsg)
+            assertArrayEquals(smsMsg, received.nextFixture())
+            val dataAck = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            assertEquals(0x10, dataAck.flags)
+            assertEquals(1001L + smsMsg.size, dataAck.ack)
+        }
+    }
+
+    @Test
+    fun passiveIncomingTcpReplacesStaleConnectionOnFreshSynAndRepliesFinAck() {
+        val socket = FixtureSocket()
+        val live = live(socket)
+        EspTunnel(live) {}.use { tunnel ->
+            val sa = innerSa(41).copy(serverPortC = 9950, serverPortS = 9900)
+            tunnel.innerSipSa = sa
+            val received = LinkedBlockingQueue<ByteArray>()
+            val closedConns = LinkedBlockingQueue<EspTunnel.TcpConn>()
+            tunnel.onTcpStreamData = { _, data -> received.add(data) }
+            tunnel.onTcpConnClosed = { closedConns.add(it) }
+            var outerSeq = 1
+            var innerSeq = 1
+            fun enqueuePeerTcp(seq: Long, ack: Long, flags: Int, payload: ByteArray = ByteArray(0)) {
+                val seg = tcp(srcPort = 9950, dstPort = sa.clientPortS, seq = seq, ack = ack, flags = flags, payload = payload)
+                val esp = innerEsp(sa, seg, innerSeq++, spi = sa.clientSpiS, nextHeader = 6)
+                socket.enqueue(outerEsp(live, ipv4(esp, outerSeq, protocol = 50), outerSeq++))
+            }
+
+            tunnel.start()
+            // Session 1: SMS #1 delivered, then peer disappears without FIN/RST
+            enqueuePeerTcp(seq = 2000L, ack = 0L, flags = 0x02)
+            val synAck1 = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            val msg1 = "SMS-1".toByteArray()
+            enqueuePeerTcp(seq = 2001L, ack = synAck1.seq + 1L, flags = 0x18, payload = msg1)
+            assertArrayEquals(msg1, received.nextFixture())
+            unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture()) // ACK for msg1
+
+            // Session 2: Peer opens a brand-new TCP connection on the same 9950 -> clientPortS port pair
+            enqueuePeerTcp(seq = 9000L, ack = 0L, flags = 0x02)
+            val replaced = closedConns.nextFixture()
+            assertTrue(replaced.resetOrClosed)
+            val synAck2 = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            assertEquals(0x12, synAck2.flags)
+            assertEquals(9001L, synAck2.ack)
+
+            val msg2 = "SMS-2".toByteArray()
+            enqueuePeerTcp(seq = 9001L, ack = synAck2.seq + 1L, flags = 0x18, payload = msg2)
+            assertArrayEquals(msg2, received.nextFixture())
+            unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture()) // ACK for msg2
+
+            // Peer sends FIN -> must reply with FIN+ACK (0x11)
+            enqueuePeerTcp(seq = 9001L + msg2.size, ack = synAck2.seq + 1L, flags = 0x11)
+            val finAck = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            assertEquals(0x11, finAck.flags)
+            assertEquals(9001L + msg2.size + 1L, finAck.ack)
+            assertTrue(closedConns.nextFixture().resetOrClosed)
+        }
+    }
+
+    @Test
+    fun passiveIncomingTcpReassemblesOutOfOrderPayloadBeforeDeferredFin() {
+        val socket = FixtureSocket()
+        val live = live(socket)
+        EspTunnel(live) {}.use { tunnel ->
+            val sa = innerSa(51).copy(serverPortC = 9950, serverPortS = 9900)
+            tunnel.innerSipSa = sa
+            val received = LinkedBlockingQueue<ByteArray>()
+            tunnel.onTcpStreamData = { _, data -> received.add(data) }
+            var outerSeq = 1
+            var innerSeq = 1
+            fun enqueuePeerTcp(seq: Long, ack: Long, flags: Int, payload: ByteArray = ByteArray(0)) {
+                val seg = tcp(srcPort = 9950, dstPort = sa.clientPortS, seq = seq, ack = ack, flags = flags, payload = payload)
+                val esp = innerEsp(sa, seg, innerSeq++, spi = sa.clientSpiS, nextHeader = 6)
+                socket.enqueue(outerEsp(live, ipv4(esp, outerSeq, protocol = 50), outerSeq++))
+            }
+
+            tunnel.start()
+            enqueuePeerTcp(seq = 5000L, ack = 0L, flags = 0x02)
+            val synAck = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            val part1 = "MESSAGE sip:u@10.0.0.1 SIP/2.0\r\n".toByteArray()
+            val part2 = "Content-Length: 4\r\n\r\nTEST".toByteArray()
+
+            // Deliver segment 2 (with FIN!) BEFORE segment 1
+            enqueuePeerTcp(seq = 5001L + part1.size, ack = synAck.seq + 1L, flags = 0x19, payload = part2)
+            val dupAck = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            assertEquals(0x10, dupAck.flags)
+            assertEquals(5001L, dupAck.ack)
+            assertTrue(received.isEmpty())
+
+            // Now deliver segment 1 -> must reassemble part1+part2, ACK data, deliver stream, then FIN+ACK
+            enqueuePeerTcp(seq = 5001L, ack = synAck.seq + 1L, flags = 0x18, payload = part1)
+            assertArrayEquals(part1 + part2, received.nextFixture())
+            val dataAck = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            assertEquals(0x10, dataAck.flags)
+            assertEquals(5001L + part1.size + part2.size, dataAck.ack)
+            val finAck = unwrapOutboundInnerTcp(live, sa, socket.sent.nextFixture())
+            assertEquals(0x11, finAck.flags)
+            assertEquals(5001L + part1.size + part2.size + 1L, finAck.ack)
         }
     }
 }

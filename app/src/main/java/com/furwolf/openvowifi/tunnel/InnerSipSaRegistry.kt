@@ -85,15 +85,32 @@ internal class InnerSipSaRegistry(
     }
 
     @Synchronized
-    fun nextOutbound(dstPort: Int): Outbound? {
+    fun nextOutbound(dstPort: Int, srcPort: Int? = null): Outbound? {
         val sa = active?.sa ?: return null
-        val toServerS = dstPort == sa.serverPortS
+        val toServerS = when {
+            srcPort == sa.clientPortS -> false
+            srcPort == sa.clientPortC -> true
+            else -> dstPort == sa.serverPortS
+        }
         val spi = if (toServerS) sa.serverSpiS else sa.serverSpiC
         val sequence = sequenceFor(sa, spi) + 1L
         check(sequence <= 0xffff_ffffL) { "内层 SIP ESP 序列号已耗尽，需要更新 SA" }
         if (sa.serverSpiS.toInt() == spi.toInt()) sa.outSeqPortS.set(sequence.toInt())
         if (sa.serverSpiC.toInt() == spi.toInt()) sa.outSeqPortC.set(sequence.toInt())
         return Outbound(sa, spi, sequence.toInt())
+    }
+
+    @Synchronized
+    fun describeInboundSpi(spi: Int): String {
+        expireAt(nowMs())
+        val current = active?.sa
+        if (current != null) {
+            if (spi == current.clientSpiC.toInt() && spi == current.clientSpiS.toInt()) return "spi-c/s"
+            if (spi == current.clientSpiC.toInt()) return "spi-c"
+            if (spi == current.clientSpiS.toInt()) return "spi-s"
+        }
+        if (retired.any { it.generation.inbound(spi) != null }) return "retired"
+        return "unknown"
     }
 
     /** decode returns null unless this SPI candidate authenticated and decoded the packet. */

@@ -52,4 +52,18 @@ class InnerSipSaRegistryTest {
         store.install(changed)
         assertEquals(1, store.nextOutbound(changed.serverPortS)!!.sequence)
     }
+
+    @Test
+    fun outboundSpiUsesClientSourcePortEvenWhenServerPortsMatch() {
+        val store = InnerSipSaRegistry()
+        val sa = innerSa(20).copy(serverPortC = 9900, serverPortS = 9900)
+        store.install(sa)
+        val clientOut = store.nextOutbound(dstPort = 9900, srcPort = sa.clientPortC)!!
+        val serverReplyOut = store.nextOutbound(dstPort = 9900, srcPort = sa.clientPortS)!!
+        assertEquals(sa.serverSpiS, clientOut.spi)
+        assertEquals(sa.serverSpiC, serverReplyOut.spi)
+        assertEquals("spi-c", store.describeInboundSpi(sa.clientSpiC.toInt()))
+        assertEquals("spi-s", store.describeInboundSpi(sa.clientSpiS.toInt()))
+        assertEquals("unknown", store.describeInboundSpi(0x1234))
+    }
 }
