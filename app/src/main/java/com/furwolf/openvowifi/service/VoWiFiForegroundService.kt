@@ -7,6 +7,7 @@ import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.ims.Sms3gppCodec
 import com.furwolf.openvowifi.media.RtpAudioEngine
 import com.furwolf.openvowifi.sim.OmapiUsimClient
+import com.furwolf.openvowifi.sim.UsimClient
 import com.furwolf.openvowifi.tunnel.EspTunnel
 import com.furwolf.openvowifi.ui.MainActivity
 import com.furwolf.openvowifi.util.DiagnosticLog
@@ -160,7 +161,7 @@ class VoWiFiForegroundService : Service() {
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
 
     private data class OnlineSession(
-        val usim: OmapiUsimClient,
+        val usim: UsimClient,
         val tunnel: EspTunnel,
         val sip: ImsSipClient
     ) {
@@ -458,7 +459,7 @@ class VoWiFiForegroundService : Service() {
         showConnecting("正在连接 ePDG…")
         connectFuture = connectionIo.submit(Runnable {
             val wl = acquireShortWakeLock("connect", 30_000L)
-            var usim: OmapiUsimClient? = null
+            var usim: UsimClient? = null
             var tunnel: EspTunnel? = null
             var sip: ImsSipClient? = null
             var live: IkeV2EpdgClient.LiveEpdgTunnel? = null

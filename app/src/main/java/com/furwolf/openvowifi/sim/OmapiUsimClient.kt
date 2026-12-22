@@ -49,27 +49,19 @@ sealed class AkaAuthResult {
  * - 自动尝试打开 ISIM 逻辑通道 (A0000000871004)，读取 EF_IMPI (6F02)、EF_DOMAIN (6F03)、EF_IMPU (6F04)
  * - 支持对 USIM（ePDG EAP-AKA）与 ISIM/USIM（IMS-AKA）执行硬件 AUTHENTICATE (00 88 00 81)
  */
-class OmapiUsimClient(private val context: Context) : Closeable {
+class OmapiUsimClient(private val context: Context) : UsimClient {
 
     private var executor: ExecutorService? = null
     private var seService: SEService? = null
     private var session: Session? = null
     private var usimChannel: Channel? = null
     private var isimChannel: Channel? = null
-    var activeReaderName: String = ""
+    override var activeReaderName: String = ""
         private set
-    var matchedUsimAid: String = ""
+    override var matchedUsimAid: String = ""
         private set
-    var matchedIsimAid: String = ""
+    override var matchedIsimAid: String = ""
         private set
-
-    companion object {
-        private val THREE_DIGIT_MNC_MCCS = setOf(
-            "302", "310", "311", "312", "313", "316", "334", "338", "342", "344",
-            "346", "348", "350", "352", "354", "356", "358", "360", "365", "366",
-            "376", "708", "722", "732"
-        )
-    }
 
     private val aidCachePrefs =
         context.applicationContext.getSharedPreferences("vowifi_aid_cache", Context.MODE_PRIVATE)
@@ -84,10 +76,10 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     }
 
     @Synchronized
-    fun connect(
-        preferredReader: String? = null,
-        usimAidOverride: String = "",
-        isimAidOverride: String = "",
+    override fun connect(
+        preferredReader: String?,
+        usimAidOverride: String,
+        isimAidOverride: String,
         log: (String) -> Unit
     ): Boolean {
         close()
@@ -276,7 +268,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     }
 
     @Synchronized
-    fun readProfileInfo(log: (String) -> Unit): SimProfileInfo? {
+    override fun readProfileInfo(log: (String) -> Unit): SimProfileInfo? {
         val ch = usimChannel ?: run {
             log("❌ USIM 通道未打开")
             return null
@@ -297,14 +289,8 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         // 读取 EF_AD (6FAD) 判断 MNC 长度 (2位还是3位)
         val adRaw = selectAndReadBinary(ch, byteArrayOf(0x6F, 0xAD.toByte()), 4, log)
         val mcc = imsi.substring(0, 3)
-        var mncLen = if (adRaw != null && adRaw.size >= 4) {
-            val v = adRaw[3].toInt() and 0x0F
-            if (v == 2 || v == 3) v else 0
-        } else {
-            0
-        }
-        if (mncLen == 0) {
-            mncLen = if (mcc in THREE_DIGIT_MNC_MCCS) 3 else 2
+        val (mncLen, fromEfAd) = UsimApduCodec.resolveMncLength(mcc, adRaw)
+        if (!fromEfAd) {
             log("ℹ️ EF_AD 未提供 MNC 长度，按 MCC($mcc) 推断 MNC 长度=$mncLen")
         } else {
             log("✅ 从 EF_AD (6FAD) 读取到 MNC 长度=$mncLen")
@@ -360,7 +346,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
      * ePDG EAP-AKA 鉴权（始终走 USIM）
      */
     @Synchronized
-    fun authenticateAka(rand: ByteArray, autn: ByteArray, log: (String) -> Unit): AkaAuthResult {
+    override fun authenticateAka(rand: ByteArray, autn: ByteArray, log: (String) -> Unit): AkaAuthResult {
         val ch = usimChannel ?: return AkaAuthResult.Error("N/A", "", "USIM 通道未打开")
         return executeAuthenticate(ch, "USIM", rand, autn, log)
     }
@@ -369,7 +355,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
      * IMS-AKA 鉴权（若存在 ISIM 则优先走 ISIM，否则自动回退到 USIM）
      */
     @Synchronized
-    fun authenticateImsAka(rand: ByteArray, autn: ByteArray, log: (String) -> Unit): AkaAuthResult {
+    override fun authenticateImsAka(rand: ByteArray, autn: ByteArray, log: (String) -> Unit): AkaAuthResult {
         val iCh = isimChannel
         if (iCh != null) {
             val res = executeAuthenticate(iCh, "ISIM", rand, autn, log)
@@ -385,7 +371,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
      * 用于在飞行模式下向 Multi-IMSI 卡片模拟上报归属地基站 PLMN，触发切回本土主 IMSI（如 20404 -> 23487）。
      */
     @Synchronized
-    fun testSendLocationEnvelope(plmnDigits: String, log: (String) -> Unit) {
+    override fun testSendLocationEnvelope(plmnDigits: String, log: (String) -> Unit) {
         val clean = plmnDigits.filter { it.isDigit() }
         if (clean.length !in 5..6) {
             log("❌ PLMN 格式无效: '$plmnDigits'（请输入 5 或 6 位数字，例如 23487 或 23415）")
@@ -496,43 +482,14 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         }
     }
 
-    private fun encodePlmnBcd(mcc: String, mnc: String): ByteArray {
-        val mcc0 = mcc[0] - '0'
-        val mcc1 = mcc[1] - '0'
-        val mcc2 = mcc[2] - '0'
-        val mnc0 = mnc[0] - '0'
-        val mnc1 = mnc[1] - '0'
-        val mnc2 = if (mnc.length >= 3) (mnc[2] - '0') else 0x0F
-        return byteArrayOf(
-            ((mcc1 shl 4) or mcc0).toByte(),
-            ((mnc2 shl 4) or mcc2).toByte(),
-            ((mnc1 shl 4) or mnc0).toByte()
-        )
-    }
+    private fun encodePlmnBcd(mcc: String, mnc: String): ByteArray =
+        UsimApduCodec.encodePlmnBcd(mcc, mnc)
 
-    private fun decodePlmnBcd(data: ByteArray, offset: Int): String {
-        if (offset + 3 > data.size) return "?"
-        val b0 = data[offset].toInt() and 0xFF
-        val b1 = data[offset + 1].toInt() and 0xFF
-        val b2 = data[offset + 2].toInt() and 0xFF
-        if (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF) return "(空/未驻网)"
-        val mcc1 = b0 and 0x0F
-        val mcc2 = (b0 ushr 4) and 0x0F
-        val mcc3 = b1 and 0x0F
-        val mnc3 = (b1 ushr 4) and 0x0F
-        val mnc1 = b2 and 0x0F
-        val mnc2 = (b2 ushr 4) and 0x0F
-        return if (mnc3 == 0x0F) {
-            "$mcc1$mcc2$mcc3-$mnc1$mnc2"
-        } else {
-            "$mcc1$mcc2$mcc3-$mnc1$mnc2$mnc3"
-        }
-    }
+    private fun decodePlmnBcd(data: ByteArray, offset: Int): String =
+        UsimApduCodec.decodePlmnBcd(data, offset)
 
-    private fun maskImsiForLog(imsi: String): String {
-        if (imsi.length < 9) return imsi
-        return "${imsi.take(6)}******${imsi.takeLast(3)}"
-    }
+    private fun maskImsiForLog(imsi: String): String =
+        UsimApduCodec.maskImsiForLog(imsi)
 
     private fun executeAuthenticate(
         ch: Channel,
@@ -544,57 +501,9 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         if (rand.size != 16 || autn.size != 16) {
             return AkaAuthResult.Error("N/A", "", "RAND/AUTN 长度非法: ${rand.size}/${autn.size}")
         }
-
-        val apdu = ByteArray(5 + 34 + 1)
-        apdu[0] = 0x00
-        apdu[1] = 0x88.toByte()
-        apdu[2] = 0x00
-        apdu[3] = 0x81.toByte() // 3G/IMS AKA security context
-        apdu[4] = 0x22
-        apdu[5] = 0x10
-        System.arraycopy(rand, 0, apdu, 6, 16)
-        apdu[22] = 0x10
-        System.arraycopy(autn, 0, apdu, 23, 16)
-        apdu[39] = 0x00
-
+        val apdu = UsimApduCodec.buildAuthenticateApdu(rand, autn)
         val resp = transmitWithAutoGetResponse(ch, apdu)
-        val sw = HexUtils.getStatusWord(resp)
-        if (sw != "9000" || resp.size < 4) {
-            return AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "$tagLabel AUTHENTICATE 返回非 9000: SW=$sw")
-        }
-
-        val data = resp.copyOfRange(0, resp.size - 2)
-        val tag = data[0].toInt() and 0xFF
-        return when (tag) {
-            0xDB -> {
-                try {
-                    var pos = 1
-                    val resLen = data[pos++].toInt() and 0xFF
-                    val res = data.copyOfRange(pos, pos + resLen)
-                    pos += resLen
-                    val ckLen = data[pos++].toInt() and 0xFF
-                    val ck = data.copyOfRange(pos, pos + ckLen)
-                    pos += ckLen
-                    val ikLen = data[pos++].toInt() and 0xFF
-                    val ik = data.copyOfRange(pos, pos + ikLen)
-                    log("✅ $tagLabel AKA 鉴权成功 (0xDB): RES=${res.size}B, CK=${ck.size}B, IK=${ik.size}B")
-                    AkaAuthResult.Success(res, ck, ik)
-                } catch (e: Throwable) {
-                    AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDB 响应失败: ${e.message}")
-                }
-            }
-            0xDC -> {
-                try {
-                    val autsLen = data[1].toInt() and 0xFF
-                    val auts = data.copyOfRange(2, 2 + autsLen)
-                    log("⚠️ $tagLabel 返回 SQN 同步失败 (0xDC): AUTS=${auts.size}B")
-                    AkaAuthResult.SyncFailure(auts)
-                } catch (e: Throwable) {
-                    AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDC 响应失败: ${e.message}")
-                }
-            }
-            else -> AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "未知 $tagLabel 响应标签: 0x${String.format("%02X", tag)}")
-        }
+        return UsimApduCodec.parseAuthenticateResponse(resp, tagLabel, log)
     }
 
     private fun readIsimTlvString(ch: Channel, fileId: ByteArray, isRecordFile: Boolean): String? {
@@ -605,60 +514,27 @@ class OmapiUsimClient(private val context: Context) : Closeable {
             } else {
                 readBinaryAuto(ch, 128)
             } ?: return null
-            // ISIM TLV 格式: Tag 0x80 + Len + UTF-8/ASCII 字符串
-            if (raw.size >= 3 && (raw[0].toInt() and 0xFF) == 0x80) {
-                val len = raw[1].toInt() and 0xFF
-                if (2 + len <= raw.size) {
-                    return String(raw.copyOfRange(2, 2 + len), Charsets.UTF_8).trim()
-                }
-            }
-            null
+            UsimApduCodec.decodeIsimTlvString(raw)
         } catch (_: Throwable) {
             null
         }
     }
 
-    /**
-     * 从 USIM EF_SMSP (6F42) 记录 1 解析 SC-Address (SMSC 号码)
-     */
     private fun readSmscFromEfSmsp(ch: Channel): String? {
         return try {
             if (!selectFile(ch, byteArrayOf(0x6F, 0x42))) return null
             val rec = readRecord(ch, 1) ?: return null
-            // EF_SMSP 末尾固定 28 字节：ParamInd(1) + DestAddr(12) + SCAddr(12) + PID(1) + DCS(1) + VP(1)
-            if (rec.size < 28) return null
-            val base = rec.size - 28
-            val paramInd = rec[base].toInt() and 0xFF
-            // bit 1 == 0 表示 SC Address 有效
-            if ((paramInd and 0x02) != 0) return null
-            val scStart = base + 13
-            val scLen = rec[scStart].toInt() and 0xFF
-            if (scLen < 2 || scLen > 11 || scStart + 1 + scLen > rec.size) return null
-            val tonNpi = rec[scStart + 1].toInt() and 0xFF
-            val digits = decodeSwappedBcd(rec, scStart + 2, scLen - 1)
-            if (digits.isEmpty()) return null
-            if ((tonNpi and 0x70) == 0x10) "+$digits" else digits
+            UsimApduCodec.decodeSmscFromEfSmsp(rec)
         } catch (_: Throwable) {
             null
         }
     }
 
-    /**
-     * 从 USIM EF_MSISDN (6F40) 记录 1 解析本机号码 (3GPP TS 31.102 4.2.26)
-     */
     private fun readMsisdnFromEfMsisdn(ch: Channel): String? {
         return try {
             if (!selectFile(ch, byteArrayOf(0x6F, 0x40))) return null
             val rec = readRecord(ch, 1) ?: return null
-            // EF_MSISDN 末尾固定 14 字节：Len(1) + TON/NPI(1) + BCD(10) + CCP2(1) + Ext5(1)
-            if (rec.size < 14) return null
-            val base = rec.size - 14
-            val bcdLen = rec[base].toInt() and 0xFF
-            if (bcdLen < 2 || bcdLen > 11 || base + 1 + bcdLen > rec.size) return null
-            val tonNpi = rec[base + 1].toInt() and 0xFF
-            val digits = decodeSwappedBcd(rec, base + 2, bcdLen - 1)
-            if (digits.isEmpty()) return null
-            if ((tonNpi and 0x70) == 0x10) "+$digits" else digits
+            UsimApduCodec.decodeMsisdnFromEfMsisdn(rec)
         } catch (_: Throwable) {
             null
         }
@@ -727,34 +603,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         return resp
     }
 
-    private fun decodeImsi(raw: ByteArray): String {
-        if (raw.size < 2) return ""
-        val byteLen = raw[0].toInt() and 0xFF
-        val maxIdx = minOf(byteLen, raw.size - 1)
-        val sb = StringBuilder()
-        val firstDigit = (raw[1].toInt() ushr 4) and 0x0F
-        if (firstDigit in 0..9) sb.append(firstDigit)
-        for (i in 2..maxIdx) {
-            val b = raw[i].toInt() and 0xFF
-            val lo = b and 0x0F
-            val hi = (b ushr 4) and 0x0F
-            if (lo in 0..9) sb.append(lo)
-            if (hi in 0..9) sb.append(hi)
-        }
-        return sb.toString()
-    }
-
-    private fun decodeSwappedBcd(data: ByteArray, offset: Int, len: Int): String {
-        val sb = StringBuilder()
-        for (i in 0 until len) {
-            val b = data[offset + i].toInt() and 0xFF
-            val lo = b and 0x0F
-            val hiNibble = (b ushr 4) and 0x0F
-            if (lo in 0..9) sb.append(lo) else if (lo == 0x0F) break
-            if (hiNibble in 0..9) sb.append(hiNibble) else if (hiNibble == 0x0F) break
-        }
-        return sb.toString()
-    }
+    private fun decodeImsi(raw: ByteArray): String = UsimApduCodec.decodeImsi(raw)
 
     @Synchronized
     override fun close() {

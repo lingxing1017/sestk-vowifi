@@ -4,7 +4,7 @@ import com.furwolf.openvowifi.ike.IkeCrypto
 import com.furwolf.openvowifi.media.RtpAudioEngine
 import com.furwolf.openvowifi.media.SdpCodec
 import com.furwolf.openvowifi.sim.AkaAuthResult
-import com.furwolf.openvowifi.sim.OmapiUsimClient
+import com.furwolf.openvowifi.sim.UsimClient
 import com.furwolf.openvowifi.sim.SimProfileInfo
 import com.furwolf.openvowifi.tunnel.EspTunnel
 
@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class ImsSipClient(
     private val tunnel: EspTunnel,
-    private val usimClient: OmapiUsimClient,
+    private val usimClient: UsimClient,
     private val profile: SimProfileInfo,
     private val log: (String) -> Unit,
     private val onSmsReceived: (Sms3gppCodec.DecodedRpMessage.MtSms) -> Unit,

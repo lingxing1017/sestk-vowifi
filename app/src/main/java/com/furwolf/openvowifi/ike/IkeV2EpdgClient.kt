@@ -1,7 +1,7 @@
 package com.furwolf.openvowifi.ike
 
 import com.furwolf.openvowifi.sim.AkaAuthResult
-import com.furwolf.openvowifi.sim.OmapiUsimClient
+import com.furwolf.openvowifi.sim.UsimClient
 import com.furwolf.openvowifi.sim.SimProfileInfo
 import com.furwolf.openvowifi.util.HexUtils
 
@@ -121,7 +121,7 @@ class IkeV2EpdgClient {
     )
 
     fun connectAndAcquireImsConfig(
-        usimClient: OmapiUsimClient,
+        usimClient: UsimClient,
         profile: SimProfileInfo,
         epdgHostOverride: String = "",
         apn: String = "ims",
@@ -217,7 +217,7 @@ class IkeV2EpdgClient {
     }
 
     private fun connectOnce(
-        usimClient: OmapiUsimClient,
+        usimClient: UsimClient,
         remoteAddr: InetAddress,
         initialIdentity: String,
         idrValue: String,
