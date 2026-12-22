@@ -23,6 +23,7 @@ data class SimProfileInfo(
     val isimDomain: String? = null,
     val isimImpu: String? = null,
     val smscNumber: String? = null,
+    val msisdn: String? = null,
     val usimAid: String = "",
     val isimAid: String = ""
 ) {
@@ -337,6 +338,7 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
             isimDomain = isimDomain,
             isimImpu = isimImpu,
             smscNumber = smsc,
+            msisdn = msisdn,
             usimAid = matchedUsimAid,
             isimAid = matchedIsimAid
         )

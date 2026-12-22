@@ -361,6 +361,7 @@ class UsbCcidUsimClient(private val context: Context) : UsimClient {
             isimDomain = isimDomain,
             isimImpu = isimImpu,
             smscNumber = smsc,
+            msisdn = msisdn,
             usimAid = matchedUsimAid,
             isimAid = matchedIsimAid
         )

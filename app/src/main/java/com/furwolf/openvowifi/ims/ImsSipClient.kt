@@ -166,6 +166,8 @@ class ImsSipClient(
         private set
     @Volatile var associatedTelUri: String? = null
         private set
+    @Volatile var associatedUris: List<String> = emptyList()
+        private set
     @Volatile var learnedSmsc: String? = profile.smscNumber
         private set
     @Volatile private var serviceRoutes: List<String> = emptyList()
@@ -513,7 +515,7 @@ class ImsSipClient(
     private fun applyRegistration(resp: SipMessage, previous: ImsRegistrationLease? = null): ImsRegistrationLease? {
         val assocAll = resp.allHeaders("P-Associated-URI")
             .flatMap { it.split(",") }
-            .map { it.trim().removePrefix("<").removeSuffix(">") }
+            .map { extractUri(it) }
             .filter { it.isNotBlank() }
         val routes = resp.allHeaders("Service-Route")
             .flatMap { it.split(",") }
@@ -533,6 +535,7 @@ class ImsSipClient(
             val now = SystemClock.elapsedRealtime()
             if (closed.get() || registrationLease !== previous || (previous != null && now >= previous.expiresAtMs)) return null
             if (previous == null || assocAll.isNotEmpty()) {
+                associatedUris = assocAll
                 associatedSipUri = assocAll.firstOrNull { it.startsWith("sip:", ignoreCase = true) } ?: impu
                 associatedTelUri = assocAll.firstOrNull { it.startsWith("tel:", ignoreCase = true) }
             }
