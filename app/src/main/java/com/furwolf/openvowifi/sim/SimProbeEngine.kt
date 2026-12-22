@@ -30,7 +30,9 @@ class SimProbeEngine(private val context: Context) {
         var omapiIsdrAllowed: Boolean = false,
         var omapiUsimOpened: Boolean = false,
         var omapiIsimOpened: Boolean = false,
-        var omapiUsimAuthReachedCard: Boolean = false
+        var omapiUsimAuthReachedCard: Boolean = false,
+        var usbReaderDetected: Boolean = false,
+        var usbUsimAuthReachedCard: Boolean = false
     )
 
     companion object {
@@ -101,6 +103,11 @@ class SimProbeEngine(private val context: Context) {
         log("----------------------------------------")
         probeOmapi(summary, usimAidOverride, isimAidOverride, log)
 
+        log("\n----------------------------------------")
+        log("[测试 3] USB OTG 读卡器 (CCID Class 0x0B) 探测")
+        log("----------------------------------------")
+        probeUsbCcid(summary, usimAidOverride, isimAidOverride, log)
+
         log("\n========================================")
         log("【综合结论】")
         log("========================================")
@@ -110,10 +117,15 @@ class SimProbeEngine(private val context: Context) {
         log("4. OMAPI → ISD-R 管理通道：${if (summary.omapiIsdrAllowed) "可访问" else "未打开（与 VoWiFi 无直接依赖）"}")
         log("5. USIM：${if (summary.omapiUsimOpened) "已打开" else "未打开"} · ISIM：${if (summary.omapiIsimOpened) "已打开" else "未打开或由 USIM 代用"}")
         log("6. OMAPI -> USIM AKA 鉴权通道  : ${if (summary.omapiUsimAuthReachedCard) "✅ 可正常调用" else "❌ 不可用"}")
+        log("7. USB OTG CCID 读卡器通道     : ${when {
+            summary.usbUsimAuthReachedCard -> "✅ 可正常调用（支持免 ARA-M VoWiFi 与 5 步 USAT 切号）"
+            summary.usbReaderDetected -> "⚠️ 已检测到读卡器，但未完成鉴权测试（请检查 USB 权限与插卡）"
+            else -> "ℹ️ 未检测到 USB CCID 读卡器"
+        }}")
 
         log("")
         when {
-            summary.omapiUsimAuthReachedCard -> {
+            summary.omapiUsimAuthReachedCard || summary.usbUsimAuthReachedCard -> {
                 log("👉 卡侧通道已通过：测试命令到达 USIM。下一步测试 ePDG 并注册 IMS；本诊断未验证运营商鉴权或收发业务。")
             }
             !summary.omapiConnected -> {
@@ -126,6 +138,46 @@ class SimProbeEngine(private val context: Context) {
                 log("👉 未打开 USIM 通道。检查在位卡槽、活动 Profile 和卡片的 ARA-M 放行范围。")
                 log("   若提示 no APDU access allowed，请到系统 SIM 工具箱 → eSTK.ME → Settings → ARA-M SHA-1，检查已写入上方指纹。")
                 log("   若卡片不支持 7 字节部分 AID（返回 6A82），请在「配置 → 高级参数」填写该 Profile 的完整 16 字节 USIM AID 后重测。")
+            }
+        }
+    }
+
+    private fun probeUsbCcid(
+        summary: Summary,
+        usimAidOverride: String,
+        isimAidOverride: String,
+        log: (String) -> Unit
+    ) {
+        val readers = UsbCcidDeviceDetector.findReaders(context)
+        if (readers.isEmpty()) {
+            log("未检测到已连接的 USB CCID 读卡器（若需使用请先开启手机 OTG 开关并插入读卡器）")
+            return
+        }
+        summary.usbReaderDetected = true
+        for (reader in readers) {
+            log("发现 USB CCID 读卡器: ${reader.displayName} (${reader.vidPidLabel}, 已授权=${reader.hasPermission})")
+        }
+        val first = readers.first()
+        if (!first.hasPermission) {
+            log("⚠️ 尚未获得 USB 访问权限，请在「配置」页切换为 USB OTG 模式并授权后重测")
+            return
+        }
+        UsbCcidUsimClient(context).use { client ->
+            if (!client.connect(
+                    usimAidOverride = usimAidOverride,
+                    isimAidOverride = isimAidOverride,
+                    log = log
+                )
+            ) {
+                return
+            }
+            val profile = client.readProfileInfo(log)
+            if (profile != null) {
+                log("  读取到 PLMN=${profile.mcc}-${profile.mnc}, ePDG=${profile.defaultEpdgFqdn}")
+            }
+            log("  尝试发送无害假 AKA 鉴权指令探测 USB USIM 通道...")
+            if (client.probeFakeAkaReachability(log)) {
+                summary.usbUsimAuthReachedCard = true
             }
         }
     }

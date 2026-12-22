@@ -710,7 +710,9 @@ class CcidApduSession(
     }
 
     private fun readCompleteCcidFrame(): ByteArray {
-        val bufSize = maxOf(descriptor.maxMessageLength, pipe.maxPacketSizeIn, 512)
+        val mps = pipe.maxPacketSizeIn.coerceAtLeast(64)
+        val rawTarget = maxOf(descriptor.maxMessageLength, mps, 512)
+        val bufSize = ((rawTarget + mps - 1) / mps) * mps
         val tmp = ByteArray(bufSize)
         val out = ByteArrayOutputStream()
         var expectedTotal = -1
