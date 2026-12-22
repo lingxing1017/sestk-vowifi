@@ -3,6 +3,7 @@ package com.furwolf.openvowifi.service
 import com.furwolf.openvowifi.data.CallLogRepository
 import com.furwolf.openvowifi.data.SmsRepository
 import com.furwolf.openvowifi.ike.IkeV2EpdgClient
+import com.furwolf.openvowifi.ims.ImsPhoneLabelResolver
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.ims.Sms3gppCodec
 import com.furwolf.openvowifi.media.RtpAudioEngine
@@ -541,8 +542,7 @@ class VoWiFiForegroundService : Service() {
                 ensureCurrent()
 
                 val session = OnlineSession(sim, esp, client)
-                val label = client.associatedTelUri?.removePrefix("tel:")
-                    ?: "${profile.mcc}-${profile.mnc}"
+                val label = ImsPhoneLabelResolver.resolve(client.associatedUris, profile)
                 handedOff = mainHandler.post {
                     if (!isCurrent(epoch)) {
                         closeSessionAsync(session)
@@ -757,7 +757,12 @@ class VoWiFiForegroundService : Service() {
         )
 
         val unread = repo.getTotalUnreadCount()
-        val detail = if (unread > 0) "$statusText · $unread 条未读短信" else statusText
+        val primaryStatus = if (currentState == ConnState.ONLINE && currentPhoneLabel.isNotBlank()) {
+            currentPhoneLabel
+        } else {
+            statusText
+        }
+        val detail = if (unread > 0) "$primaryStatus · $unread 条未读短信" else primaryStatus
 
         return Notification.Builder(this, CHANNEL_STATUS)
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)

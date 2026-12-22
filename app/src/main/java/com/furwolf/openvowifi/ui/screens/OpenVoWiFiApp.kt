@@ -175,6 +175,7 @@ fun OpenVoWiFiApp(
                     OpenVoWiFiTopBar(
                         connState = state.connState,
                         statusText = state.statusText,
+                        phoneLabel = state.phoneLabel,
                         onToggleOnline = { actions.onToggleOnline(state.connState) }
                     )
                     if (showMiniCallBanner) {
@@ -354,6 +355,7 @@ fun OpenVoWiFiApp(
 private fun OpenVoWiFiTopBar(
     connState: VoWiFiForegroundService.ConnState,
     statusText: String,
+    phoneLabel: String,
     onToggleOnline: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -362,7 +364,11 @@ private fun OpenVoWiFiTopBar(
         VoWiFiForegroundService.ConnState.CONNECTING -> Triple("正在连接", "正在建立运营商连接", "取消连接")
         VoWiFiForegroundService.ConnState.ONLINE -> Triple("已上线", "IMS 已注册", "断开")
     }
-    val detail = statusText.takeUnless { it.isBlank() || it == stateLabel } ?: fallbackDetail
+    val detail = if (connState == VoWiFiForegroundService.ConnState.ONLINE && phoneLabel.isNotBlank()) {
+        phoneLabel
+    } else {
+        statusText.takeUnless { it.isBlank() || it == stateLabel } ?: fallbackDetail
+    }
     val (panelColor, panelContent) = when (connState) {
         VoWiFiForegroundService.ConnState.OFFLINE -> scheme.surfaceContainer to scheme.onSurface
         VoWiFiForegroundService.ConnState.CONNECTING -> scheme.tertiaryContainer to scheme.onTertiaryContainer
