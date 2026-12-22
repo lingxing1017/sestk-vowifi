@@ -345,7 +345,8 @@ fun ConfigScreen(
                                     text = "SOCKS5 代理",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                                 if (config.socks5Enabled && probeMatchesCurrent && state.socks5Probe.badgeText.isNotBlank()) {
                                     val ok = state.socks5Probe.success == true
@@ -368,7 +369,9 @@ fun ConfigScreen(
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Medium,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -378,8 +381,10 @@ fun ConfigScreen(
                                     !config.socks5Enabled && hasValidSavedProxy ->
                                         "已关闭 · ${savedProxyCandidate.displayEndpoint()}"
                                     !config.socks5Enabled -> "已关闭 · 走系统直连"
+                                    socks5Error == null && socks5Config.hasAuth ->
+                                        "${socks5Config.displayEndpoint()} · 已认证"
                                     socks5Error == null ->
-                                        "${socks5Config.displayEndpoint()} · ${if (socks5Config.hasAuth) "已认证" else "无认证"}"
+                                        socks5Config.displayEndpoint()
                                     else -> "未设置地址 · 点此填写"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -949,16 +954,20 @@ private fun Socks5ProxyDialog(
                                 strokeWidth = 2.dp
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("测速中")
+                            Text("测速中", maxLines = 1, softWrap = false)
                         } else if (probeMatchesDraft && probeState.success == true) {
                             Text(
                                 text = "✓ ${probeState.badgeText}",
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         } else {
                             Text(
                                 text = "测试 UDP",
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
