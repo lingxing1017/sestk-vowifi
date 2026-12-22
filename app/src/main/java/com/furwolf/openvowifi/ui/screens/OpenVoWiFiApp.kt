@@ -1,8 +1,10 @@
 package com.furwolf.openvowifi.ui.screens
 
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -35,6 +37,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +52,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -177,9 +182,21 @@ fun OpenVoWiFiApp(
     val view = LocalView.current
 
     val smsSheetVisible = state.currentTab == 0 && (state.smsComposeOpen || state.activeChatPeer != null)
+    var dialpadOpen by rememberSaveable { mutableStateOf(false) }
+    var dialNumber by rememberSaveable { mutableStateOf("") }
+    val showDialpadSheet = state.currentTab == 1 && dialpadOpen
+
+    LaunchedEffect(state.currentTab) {
+        if (state.currentTab != 1) dialpadOpen = false
+    }
+
     val hasActiveCall = state.activeCall != null && state.activeCall.state != ImsSipClient.CallState.IDLE
     val showMiniCallBanner = hasActiveCall && state.callMinimized
     val showFullCallOverlay = hasActiveCall && !state.callMinimized
+
+    BackHandler(enabled = !showFullCallOverlay && showDialpadSheet) {
+        dialpadOpen = false
+    }
 
     // 精确测量顶部栏（状态栏 + 迷你通话条 + 大标题与状态胶囊）高度，确保短信上浮面板精准覆盖至首条短信顶端
     var topHeaderHeightPx by remember { mutableIntStateOf(0) }
@@ -240,8 +257,8 @@ fun OpenVoWiFiApp(
                             )
                         }
 
-                        // 主内容区（Tab 0 已流式透出至悬浮底栏后方，其余 Tab 随后续 Commit 逐步切入流式铺底）
-                        val legacyBottomMod = if (state.currentTab == 0) {
+                        // 主内容区（Tab 0/1 已流式透出至悬浮底栏后方，Tab 2/3 随 Commit 5 切入流式铺底）
+                        val legacyBottomMod = if (state.currentTab <= 1) {
                             Modifier
                         } else {
                             Modifier
@@ -277,8 +294,17 @@ fun OpenVoWiFiApp(
                                         isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
                                         hasMicPermission = state.hasMicPermission,
                                         callLogs = state.callLogs,
+                                        dialpadVisible = showDialpadSheet,
+                                        onFillNumberAndOpenDialpad = { num ->
+                                            dialNumber = num
+                                            dialpadOpen = true
+                                        },
+                                        onCollapseDialpad = { dialpadOpen = false },
                                         onRequestMicPermission = actions::onRequestMicPermission,
-                                        onPlaceCall = actions::onPlaceCall,
+                                        onPlaceCall = { dest ->
+                                            dialpadOpen = false
+                                            actions.onPlaceCall(dest)
+                                        },
                                         onDeleteCallLog = actions::onDeleteCallLog,
                                         onClearCallLogs = actions::onClearCallLogs
                                     )
@@ -309,11 +335,11 @@ fun OpenVoWiFiApp(
                 }
             }
 
-            // 悬浮层 1：固定全宽液态玻璃底部导航栏（结构 1）
+            // 悬浮层 1：固定全宽液态玻璃底部导航栏（结构 1；展开拨号盘或短信面板时柔和淡出让位）
             LiquidGlassDock(
                 selectedTab = state.currentTab,
                 unreadCount = state.totalUnread,
-                visible = !smsSheetVisible,
+                visible = !smsSheetVisible && !showDialpadSheet,
                 onSelectTab = actions::onSelectTab,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -321,22 +347,63 @@ fun OpenVoWiFiApp(
                     .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
             )
 
-            // 悬浮层 2：结构 1 独立圆形液态玻璃 FAB（短信页 `+`，浮于底栏上方并预留水滴溢出空间）
+            // 悬浮层 2：电话页半透液态玻璃拨号盘抽屉（位于悬浮层，实时模糊背后通话记录）
+            AnimatedVisibility(
+                visible = showDialpadSheet,
+                enter = slideInVertically(tween(240)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(150)),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                DialpadGlassSheet(
+                    number = dialNumber,
+                    onNumberChange = { dialNumber = it },
+                    onCollapse = { dialpadOpen = false },
+                    onPlaceCall = {
+                        if (dialNumber.isNotBlank()) {
+                            dialpadOpen = false
+                            actions.onPlaceCall(dialNumber)
+                        }
+                    }
+                )
+            }
+
+            // 悬浮层 3：结构 1 独立圆形液态玻璃 FAB（短信 `+` / 电话 `拨号盘 ↔ ⌄`；展开拨号盘时沉降落入底行右侧对称位）
+            val fabVisible = (state.currentTab == 0 && !smsSheetVisible) || state.currentTab == 1
+            val fabBottomPad by animateDpAsState(
+                targetValue = if (showDialpadSheet) 24.dp else 92.dp,
+                animationSpec = tween(240),
+                label = "fabBottomPad"
+            )
+            val fabIcon = when {
+                state.currentTab == 0 -> Icons.Rounded.Add
+                showDialpadSheet -> Icons.Rounded.KeyboardArrowDown
+                else -> Icons.Rounded.Dialpad
+            }
+            val fabDesc = when {
+                state.currentTab == 0 -> "新建短信"
+                showDialpadSheet -> "收起拨号盘"
+                else -> "打开拨号盘"
+            }
             LiquidGlassFab(
-                visible = state.currentTab == 0 && !smsSheetVisible,
-                icon = Icons.Rounded.Add,
-                contentDescription = "新建短信",
+                visible = fabVisible,
+                icon = fabIcon,
+                contentDescription = fabDesc,
+                neutralGlass = showDialpadSheet,
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    actions.onOpenComposeSms()
+                    if (state.currentTab == 0) {
+                        actions.onOpenComposeSms()
+                    } else if (state.currentTab == 1) {
+                        dialpadOpen = !dialpadOpen
+                    }
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 20.dp, bottom = 92.dp)
+                    .padding(end = 20.dp, bottom = fabBottomPad)
             )
 
-            // 悬浮层 3：短信新建与已有对话统一底部上浮液态玻璃面板（精准覆盖至首条短信顶端，顶栏与状态胶囊全程可见）
+            // 悬浮层 4：短信新建与已有对话统一底部上浮液态玻璃面板（精准覆盖至首条短信顶端，顶栏与状态胶囊全程可见）
             val sheetTopPad = with(density) { topHeaderHeightPx.toDp() }
             AnimatedVisibility(
                 visible = smsSheetVisible,

@@ -6,6 +6,7 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -848,12 +849,18 @@ fun LiquidGlassFab(
                 .border(BorderStroke(1.dp, borderColor), CircleShape)
                 .clickable(onClick = onClick)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = contentColor,
-                modifier = Modifier.size(if (neutralGlass) 28.dp else 24.dp)
-            )
+            Crossfade(
+                targetState = icon to neutralGlass,
+                animationSpec = tween(180),
+                label = "glassFabIcon"
+            ) { (currentIcon, isNeutral) ->
+                Icon(
+                    imageVector = currentIcon,
+                    contentDescription = contentDescription,
+                    tint = contentColor,
+                    modifier = Modifier.size(if (isNeutral) 28.dp else 24.dp)
+                )
+            }
         }
     }
 }

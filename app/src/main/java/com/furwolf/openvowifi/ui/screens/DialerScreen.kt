@@ -7,29 +7,31 @@ import android.media.ToneGenerator
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,42 +47,32 @@ import androidx.compose.material.icons.automirrored.rounded.CallMissed
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -88,9 +80,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import com.furwolf.openvowifi.data.CallLogEntity
 import com.furwolf.openvowifi.data.CallLogRepository
+import com.furwolf.openvowifi.ui.theme.GlassCard
+import com.furwolf.openvowifi.ui.theme.GlassDialog
+import com.furwolf.openvowifi.ui.theme.GlassSheet
+import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -111,7 +106,7 @@ private fun formatDuration(sec: Int): String {
     return String.format(Locale.US, "%02d:%02d", m, s)
 }
 
-private fun extractDialableFromClipboard(raw: String): String {
+internal fun extractDialableFromClipboard(raw: String): String {
     val sb = StringBuilder()
     for (ch in raw) {
         when {
@@ -122,263 +117,190 @@ private fun extractDialableFromClipboard(raw: String): String {
     return sb.toString()
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DialerScreen(
     isOnline: Boolean,
     hasMicPermission: Boolean,
     callLogs: List<CallLogEntity>,
+    dialpadVisible: Boolean,
+    onFillNumberAndOpenDialpad: (String) -> Unit,
+    onCollapseDialpad: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onPlaceCall: (String) -> Unit,
     onDeleteCallLog: (Long) -> Unit,
     onClearCallLogs: () -> Unit
 ) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    var number by rememberSaveable { mutableStateOf("") }
-    var dialpadVisible by rememberSaveable { mutableStateOf(false) }
+    val glass = LiquidGlassTheme.colors
     var pendingDelete by remember { mutableStateOf<CallLogEntity?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     // 用户滑动通话记录时自动收起拨号盘抽屉
-    val autoCollapseConnection = remember {
+    val autoCollapseConnection = remember(dialpadVisible) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && abs(available.y) > 2f && dialpadVisible) {
-                    dialpadVisible = false
+                    onCollapseDialpad()
                 }
                 return Offset.Zero
             }
         }
     }
 
-    fun pasteFromClipboard() {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-        val cleaned = extractDialableFromClipboard(clipText)
-        if (cleaned.isEmpty()) {
-            Toast.makeText(context, "剪贴板中没有有效电话号码", Toast.LENGTH_SHORT).show()
-            return
-        }
-        number = if (number.startsWith("+") && number.length <= 4 && !cleaned.startsWith("+")) {
-            number + cleaned
-        } else {
-            cleaned
-        }
-        Toast.makeText(context, "已粘贴号码", Toast.LENGTH_SHORT).show()
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 底层：通话记录列表
-        Column(modifier = Modifier.fillMaxSize()) {
-            if (!hasMicPermission) {
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "语音通话需要麦克风权限",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(onClick = onRequestMicPermission) {
-                            Text("授权", fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-
-            if (callLogs.isEmpty()) {
-                // 空状态（使用 LazyColumn 保持嵌套滑动收起手感，并居中偏上避免被抽屉遮挡）
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(autoCollapseConnection),
-                    contentPadding = PaddingValues(
-                        start = 24.dp,
-                        end = 24.dp,
-                        top = 48.dp,
-                        bottom = if (dialpadVisible) 380.dp else 96.dp
-                    ),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    item {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp)
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                modifier = Modifier.size(64.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.History,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(30.dp)
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                text = "暂无通话记录",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = if (isOnline) "VoWiFi 已在线 · 呼出与呼入通话将记录在此处"
-                                else "点击右上角「上线」后即可发起或接听 VoWiFi 通话",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-            } else {
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (!hasMicPermission) {
+            GlassCard(
+                shape = RoundedCornerShape(18.dp),
+                containerColor = glass.dangerBg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = glass.danger,
+                        modifier = Modifier.size(19.dp)
+                    )
                     Text(
-                        text = "最近通话 (${callLogs.size})",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "语音通话需要麦克风权限",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = glass.fg,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { showClearDialog = true }) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("清空", fontSize = 12.sp)
-                    }
-                }
-
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(autoCollapseConnection),
-                    contentPadding = PaddingValues(
-                        start = 14.dp,
-                        end = 14.dp,
-                        top = 4.dp,
-                        bottom = if (dialpadVisible) 390.dp else 96.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(callLogs, key = { it.id }) { item ->
-                        CallLogRowCard(
-                            item = item,
-                            onClick = {
-                                number = item.peer
-                                dialpadVisible = true
-                            },
-                            onLongClick = { pendingDelete = item },
-                            onCallBack = { onPlaceCall(item.peer) }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(glass.danger)
+                            .clickable(onClick = onRequestMicPermission)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "授权",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
                         )
                     }
                 }
             }
         }
 
-        // 上层底部抽屉：拨号盘（默认收起，点击右下角按钮展开/收起）
-        AnimatedVisibility(
-            visible = dialpadVisible,
-            enter = slideInVertically(tween(240)) { it } + fadeIn(tween(180)),
-            exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(150)),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            DialpadDrawerSheet(
-                number = number,
-                onNumberChange = { number = it },
-                onPaste = ::pasteFromClipboard,
-                onCollapse = { dialpadVisible = false },
-                onPlaceCall = {
-                    if (number.isNotBlank()) onPlaceCall(number)
+        if (callLogs.isEmpty()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(autoCollapseConnection),
+                contentPadding = PaddingValues(
+                    start = 28.dp,
+                    end = 28.dp,
+                    top = 56.dp,
+                    bottom = (if (dialpadVisible) 420.dp else 160.dp) + navBottom
+                ),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                item {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp)
+                    ) {
+                        GlassCard(
+                            shape = CircleShape,
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = glass.accent,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = "暂无通话记录",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = glass.fg
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (isOnline) {
+                                "呼出与呼入通话将记录在此处"
+                            } else {
+                                "上线后即可发起或接听 VoWiFi 通话"
+                            },
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            color = glass.muted,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
-            )
-        }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "最近通话 (${callLogs.size})",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = glass.muted,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "清空",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = glass.accent,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { showClearDialog = true }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
 
-        // 右下角常驻圆形悬浮按钮：原地点击切换唤出/收起拨号盘，位置与短信页 + 按钮对齐
-        val fabContainerColor by animateColorAsState(
-            targetValue = if (dialpadVisible) MaterialTheme.colorScheme.surfaceVariant
-            else MaterialTheme.colorScheme.primary,
-            animationSpec = tween(200),
-            label = "dialpadFabContainer"
-        )
-        val fabContentColor by animateColorAsState(
-            targetValue = if (dialpadVisible) MaterialTheme.colorScheme.onSurfaceVariant
-            else MaterialTheme.colorScheme.onPrimary,
-            animationSpec = tween(200),
-            label = "dialpadFabContent"
-        )
-        val fabElevation by animateDpAsState(
-            targetValue = if (dialpadVisible) 0.dp else 6.dp,
-            animationSpec = tween(200),
-            label = "dialpadFabElevation"
-        )
-        FloatingActionButton(
-            onClick = {
-                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                dialpadVisible = !dialpadVisible
-            },
-            containerColor = fabContainerColor,
-            contentColor = fabContentColor,
-            shape = CircleShape,
-            elevation = FloatingActionButtonDefaults.elevation(
-                defaultElevation = fabElevation,
-                pressedElevation = fabElevation,
-                focusedElevation = fabElevation,
-                hoveredElevation = fabElevation
-            ),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 20.dp)
-                .zIndex(1f)
-        ) {
-            Crossfade(
-                targetState = dialpadVisible,
-                animationSpec = tween(180),
-                label = "dialpadFabIcon"
-            ) { expanded ->
-                if (expanded) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "收起拨号盘",
-                        modifier = Modifier.size(28.dp)
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Dialpad,
-                        contentDescription = "打开拨号盘"
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(autoCollapseConnection),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 2.dp,
+                    bottom = (if (dialpadVisible) 430.dp else 164.dp) + navBottom
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(callLogs, key = { it.id }) { item ->
+                    CallLogGlassCard(
+                        item = item,
+                        onClick = { onFillNumberAndOpenDialpad(item.peer.replace(Regex("\\s+"), "")) },
+                        onLongClick = { pendingDelete = item },
+                        onCallBack = { onPlaceCall(item.peer) }
                     )
                 }
             }
@@ -386,59 +308,110 @@ fun DialerScreen(
     }
 
     pendingDelete?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text("删除通话记录") },
-            text = { Text("确定删除与 ${target.peer} 的这条通话记录吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteCallLog(target.id)
-                        pendingDelete = null
-                    }
-                ) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
+        GlassDialog(onDismissRequest = { pendingDelete = null }) {
+            Text(
+                text = "删除通话记录",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = glass.fg
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "确定删除与 ${target.peer} 的这条通话记录吗？",
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = glass.muted
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("取消", color = glass.muted, fontWeight = FontWeight.SemiBold)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(glass.danger)
+                        .clickable {
+                            onDeleteCallLog(target.id)
+                            pendingDelete = null
+                        }
+                        .padding(horizontal = 18.dp, vertical = 9.dp)
+                ) {
+                    Text("删除", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                }
             }
-        )
+        }
     }
 
     if (showClearDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearDialog = false },
-            title = { Text("清空全部通话记录") },
-            text = { Text("确定清空所有本地通话记录吗？此操作不可撤销。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onClearCallLogs()
-                        showClearDialog = false
-                    }
-                ) {
-                    Text("清空", color = MaterialTheme.colorScheme.error)
+        GlassDialog(onDismissRequest = { showClearDialog = false }) {
+            Text(
+                text = "清空全部通话记录",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = glass.fg
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "确定清空所有本地通话记录吗？此操作不可撤销。",
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = glass.muted
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { showClearDialog = false }) {
+                    Text("取消", color = glass.muted, fontWeight = FontWeight.SemiBold)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) { Text("取消") }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(glass.danger)
+                        .clickable {
+                            onClearCallLogs()
+                            showClearDialog = false
+                        }
+                        .padding(horizontal = 18.dp, vertical = 9.dp)
+                ) {
+                    Text("清空", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                }
             }
-        )
+        }
     }
 }
 
+/**
+ * 半透液态玻璃拨号盘抽屉（位于悬浮层，Android 12+ 实时模糊背后通话记录）：
+ * - 退格键位于号码栏右侧（点按删一位，长按清空）
+ * - 底部操作行：左 56dp 粘贴键 | 中 62dp 绿色呼叫键 | 右 56dp 预留给滑入变形为 ⌄ 的常驻圆钮，水平垂直完全对称
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DialpadDrawerSheet(
+fun DialpadGlassSheet(
     number: String,
     onNumberChange: (String) -> Unit,
-    onPaste: () -> Unit,
     onCollapse: () -> Unit,
-    onPlaceCall: () -> Unit
+    onPlaceCall: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val glass = LiquidGlassTheme.colors
     val context = LocalContext.current
     val view = LocalView.current
+
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -453,6 +426,23 @@ private fun DialpadDrawerSheet(
         onDispose {
             try { toneGenerator?.release() } catch (_: Throwable) {}
         }
+    }
+
+    fun pasteFromClipboard() {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        val cleaned = extractDialableFromClipboard(clipText)
+        if (cleaned.isEmpty()) {
+            Toast.makeText(context, "剪贴板中没有有效电话号码", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val next = if (number.startsWith("+") && number.length <= 4 && !cleaned.startsWith("+")) {
+            number + cleaned
+        } else {
+            cleaned
+        }
+        onNumberChange(next)
+        Toast.makeText(context, "已粘贴号码", Toast.LENGTH_SHORT).show()
     }
 
     fun playKeyFeedback(digit: String) {
@@ -479,53 +469,71 @@ private fun DialpadDrawerSheet(
         }
     }
 
-    val padRows = listOf(
-        listOf("1" to "", "2" to "ABC", "3" to "DEF"),
-        listOf("4" to "GHI", "5" to "JKL", "6" to "MNO"),
-        listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
-        listOf("*" to "", "0" to "+", "#" to "")
-    )
+    val padRows = remember {
+        listOf(
+            listOf("1" to "", "2" to "ABC", "3" to "DEF"),
+            listOf("4" to "GHI", "5" to "JKL", "6" to "MNO"),
+            listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
+            listOf("*" to "", "0" to "+", "#" to "")
+        )
+    }
 
-    Surface(
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        shadowElevation = 12.dp,
-        modifier = Modifier.fillMaxWidth()
+    GlassSheet(
+        cornerRadius = 28.dp,
+        fillMaxHeight = false,
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                translationY = dragOffsetY.coerceAtLeast(0f)
+            }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 17.dp),
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 21.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 顶部抽屉把手（点击也可收起拨号盘）
+            // 顶部收起把手（支持点击或下滑收起）
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, dragAmount ->
+                                dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
+                            },
+                            onDragEnd = {
+                                if (dragOffsetY > 90f) {
+                                    dragOffsetY = 0f
+                                    onCollapse()
+                                } else {
+                                    dragOffsetY = 0f
+                                }
+                            },
+                            onDragCancel = { dragOffsetY = 0f }
+                        )
+                    }
                     .clickable(onClick = onCollapse)
-                    .padding(vertical = 4.dp)
+                    .padding(vertical = 6.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .width(36.dp)
+                        .width(40.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f))
+                        .background(glass.muted.copy(alpha = 0.36f))
                 )
             }
 
-            // 号码输入栏：默认隐藏，输入号码后自动平滑展开（长按号码可粘贴，右侧退格支持点按删一位/长按清空）
+            // 号码显示栏：输入号码后自动展开，退格键位于右侧（点按删一位、长按清空）
             AnimatedVisibility(
                 visible = number.isNotEmpty(),
                 enter = expandVertically(tween(180)) + fadeIn(tween(160)),
                 exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -538,29 +546,28 @@ private fun DialpadDrawerSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .combinedClickable(
-                                    onClick = {},
-                                    onLongClick = onPaste
-                                )
+                                .clip(RoundedCornerShape(12.dp))
+                                .combinedClickable(onClick = {}, onLongClick = ::pasteFromClipboard)
                         ) {
                             Text(
                                 text = number,
-                                fontSize = if (number.length > 13) 21.sp else 27.sp,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+                                fontSize = if (number.length > 13) 21.sp else 26.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = glass.fg,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 6.dp)
                             )
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
+                                .background(glass.keyBg)
+                                .border(BorderStroke(1.dp, glass.rimTop), CircleShape)
                                 .combinedClickable(
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -572,42 +579,45 @@ private fun DialpadDrawerSheet(
                                     }
                                 )
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                                    contentDescription = "退位",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                                contentDescription = "退格",
+                                tint = glass.muted,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
                     HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.padding(bottom = 8.dp)
+                        color = glass.rimSubtle,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
                     )
                 }
             }
 
             Spacer(Modifier.height(4.dp))
 
-            // 3x4 紧凑型圆形拨号盘（统一两行高度，确保 1/2/3 与 */0/# 绝对水平对齐）
+            // 3x4 液态玻璃拨号按键
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
             ) {
                 for (row in padRows) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         for ((digit, sub) in row) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(width = 74.dp, height = 56.dp)
+                                    .weight(1f)
+                                    .height(54.dp)
                                     .clip(CircleShape)
+                                    .background(glass.keyBg)
+                                    .border(BorderStroke(1.dp, glass.rimTop), CircleShape)
                                     .combinedClickable(
                                         onClick = {
                                             playKeyFeedback(digit)
@@ -620,24 +630,24 @@ private fun DialpadDrawerSheet(
                                     )
                             ) {
                                 Column(
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
                                 ) {
                                     Text(
                                         text = digit,
-                                        fontSize = 24.sp,
-                                        lineHeight = 26.sp,
+                                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                                        fontSize = 22.sp,
+                                        lineHeight = 24.sp,
                                         fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = glass.fg
                                     )
                                     Text(
                                         text = sub.ifEmpty { " " },
                                         fontSize = 9.5.sp,
                                         lineHeight = 11.sp,
                                         fontWeight = FontWeight.Medium,
-                                        letterSpacing = 1.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        letterSpacing = 1.2.sp,
+                                        color = glass.muted.copy(alpha = 0.72f)
                                     )
                                 }
                             }
@@ -646,61 +656,65 @@ private fun DialpadDrawerSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
 
-            // 底部操作行：左 剪贴板粘贴 | 中 绿色呼叫按钮 | 右 预留给右下角常驻收起按钮，垂直与水平完全对称
-            Box(
+            // 底部对称操作行：左 56dp 粘贴 | 中 62dp 绿色呼叫 | 右 56dp 预留给滑入变身 ⌄ 的悬浮圆钮
+            val canCall = number.isNotBlank()
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(62.dp)
+                    .height(62.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // 左：粘贴剪贴板按钮（56dp 圆形，与右侧常驻按钮完全对称）
-                FilledTonalIconButton(
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        onPaste()
-                    },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
                         .size(56.dp)
+                        .clip(CircleShape)
+                        .background(glass.keyBg)
+                        .border(BorderStroke(1.dp, glass.rimTop), CircleShape)
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            pasteFromClipboard()
+                        }
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ContentPaste,
                         contentDescription = "粘贴号码",
-                        modifier = Modifier.size(22.dp)
+                        tint = glass.muted,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
-                // 中：绿色大号圆形呼叫按钮
-                Button(
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        onPlaceCall()
-                    },
-                    enabled = number.isNotBlank(),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF1F9D55),
-                        contentColor = Color.White,
-                        disabledContainerColor = Color(0xFF1F9D55).copy(alpha = 0.35f),
-                        disabledContentColor = Color.White.copy(alpha = 0.7f)
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp),
-                    contentPadding = PaddingValues(0.dp),
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .align(Alignment.Center)
                         .size(62.dp)
+                        .alpha(if (canCall) 1f else 0.42f)
+                        .shadow(
+                            elevation = if (canCall) 14.dp else 0.dp,
+                            shape = CircleShape,
+                            ambientColor = glass.callGreen.copy(alpha = 0.50f),
+                            spotColor = glass.callGreen.copy(alpha = 0.50f)
+                        )
+                        .clip(CircleShape)
+                        .background(glass.callGreen)
+                        .clickable(enabled = canCall) {
+                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            onPlaceCall()
+                        }
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Call,
-                        contentDescription = "拨打",
+                        contentDescription = "发起 VoWiFi 通话",
+                        tint = Color.White,
                         modifier = Modifier.size(28.dp)
                     )
                 }
+
+                // 右侧与左 56dp 粘贴键对称预留位（由上层常驻 FAB 精准落位）
+                Spacer(Modifier.size(56.dp))
             }
         }
     }
@@ -708,12 +722,14 @@ private fun DialpadDrawerSheet(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CallLogRowCard(
+private fun CallLogGlassCard(
     item: CallLogEntity,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onCallBack: () -> Unit
 ) {
+    val glass = LiquidGlassTheme.colors
+    val view = LocalView.current
     val isMissedOrFailed = item.status == CallLogRepository.STATUS_MISSED ||
         item.status == CallLogRepository.STATUS_FAILED
     val icon = when {
@@ -721,97 +737,91 @@ private fun CallLogRowCard(
         item.status == CallLogRepository.STATUS_CONNECTED -> Icons.AutoMirrored.Rounded.CallReceived
         else -> Icons.AutoMirrored.Rounded.CallMissed
     }
-    val iconTint = when {
-        isMissedOrFailed -> MaterialTheme.colorScheme.error
-        item.status == CallLogRepository.STATUS_CONNECTED -> Color(0xFF1F9D55)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val (badgeBg, badgeTint) = when {
+        isMissedOrFailed -> glass.dangerBg to glass.danger
+        item.status == CallLogRepository.STATUS_CONNECTED -> glass.onlineBg to glass.callGreen
+        else -> glass.skySoft to glass.muted
     }
     val statusLabel = when (item.status) {
         CallLogRepository.STATUS_CONNECTED -> {
             val dir = if (item.isOutgoing) "呼出" else "呼入"
-            "$dir · 通话 ${formatDuration(item.durationSec)}"
+            "$dir · ${formatDuration(item.durationSec)}"
         }
         CallLogRepository.STATUS_MISSED -> "未接来电"
-        CallLogRepository.STATUS_REJECTED -> "已拒接来电"
+        CallLogRepository.STATUS_REJECTED -> "已拒接"
         CallLogRepository.STATUS_CANCELLED -> "呼出已取消"
         CallLogRepository.STATUS_FAILED -> {
-            val shortReason = item.reason.take(28)
+            val shortReason = item.reason.take(24)
             if (shortReason.isNotBlank()) "呼出失败 · $shortReason" else "呼出失败"
         }
         else -> if (item.isOutgoing) "呼出" else "呼入"
     }
 
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
+    GlassCard(
+        shape = RoundedCornerShape(22.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
+            .clip(RoundedCornerShape(22.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(
-                shape = CircleShape,
-                color = iconTint.copy(alpha = 0.12f),
-                modifier = Modifier.size(40.dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = badgeTint,
+                    modifier = Modifier.size(19.dp)
+                )
             }
-            Spacer(Modifier.width(12.dp))
+
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.peer,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                    fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (isMissedOrFailed) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurface,
+                    color = if (isMissedOrFailed) glass.danger else glass.fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "$statusLabel · ${formatCallTime(item.timestampMs)}",
+                    fontSize = 12.sp,
+                    color = glass.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(1.dp))
-                Text(
-                    text = formatCallTime(item.timestampMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                )
             }
-            Spacer(Modifier.width(8.dp))
-            FilledTonalIconButton(
-                onClick = onCallBack,
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = Color(0xFF1F9D55).copy(alpha = 0.14f),
-                    contentColor = Color(0xFF1F9D55)
-                ),
-                modifier = Modifier.size(40.dp)
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(glass.onlineBg)
+                    .clickable {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onCallBack()
+                    }
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Call,
-                    contentDescription = "回拨",
-                    modifier = Modifier.size(20.dp)
+                    contentDescription = "立即回拨",
+                    tint = glass.callGreen,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
