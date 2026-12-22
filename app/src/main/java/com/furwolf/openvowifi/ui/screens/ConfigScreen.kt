@@ -349,7 +349,7 @@ fun ConfigScreen(
                                     },
                                     modifier = Modifier.weight(1f),
                                     enabled = canRunDiagnostics,
-                                    label = { Text("代理主机") },
+                                    label = { Text("代理主机", maxLines = 1) },
                                     placeholder = { Text("127.0.0.1 或代理域名") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
@@ -362,49 +362,44 @@ fun ConfigScreen(
                                     },
                                     modifier = Modifier.width(108.dp),
                                     enabled = canRunDiagnostics,
-                                    label = { Text("端口") },
+                                    label = { Text("端口", maxLines = 1) },
                                     placeholder = { Text("1080") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false)
                                 )
                             }
-                            Row(
+                            OutlinedTextField(
+                                value = config.socks5Username,
+                                onValueChange = { update(config.copy(socks5Username = it)) },
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = config.socks5Username,
-                                    onValueChange = { update(config.copy(socks5Username = it)) },
-                                    modifier = Modifier.weight(1f),
-                                    enabled = canRunDiagnostics,
-                                    label = { Text("用户名（可选）") },
-                                    placeholder = { Text("无认证留空") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false)
-                                )
-                                OutlinedTextField(
-                                    value = config.socks5Password,
-                                    onValueChange = { update(config.copy(socks5Password = it)) },
-                                    modifier = Modifier.weight(1f),
-                                    enabled = canRunDiagnostics,
-                                    label = { Text("密码（可选）") },
-                                    placeholder = { Text("无认证留空") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    visualTransformation = if (showProxyPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                    trailingIcon = {
-                                        IconButton(onClick = { showProxyPassword = !showProxyPassword }) {
-                                            Icon(
-                                                imageVector = if (showProxyPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                                contentDescription = if (showProxyPassword) "隐藏密码" else "显示密码"
-                                            )
-                                        }
-                                    },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
-                                )
-                            }
+                                enabled = canRunDiagnostics,
+                                label = { Text("用户名（可选）", maxLines = 1) },
+                                placeholder = { Text("无认证留空") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false)
+                            )
+                            OutlinedTextField(
+                                value = config.socks5Password,
+                                onValueChange = { update(config.copy(socks5Password = it)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = canRunDiagnostics,
+                                label = { Text("密码（可选）", maxLines = 1) },
+                                placeholder = { Text("无认证留空") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                visualTransformation = if (showProxyPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showProxyPassword = !showProxyPassword }) {
+                                        Icon(
+                                            imageVector = if (showProxyPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showProxyPassword) "隐藏密码" else "显示密码"
+                                        )
+                                    }
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                            )
                             if (socks5Error != null) {
                                 Text(
                                     text = socks5Error,
