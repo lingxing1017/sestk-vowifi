@@ -348,6 +348,22 @@ fun ConfigScreen(
                                     maxLines = 1,
                                     softWrap = false
                                 )
+                                if (config.socks5Enabled && socks5Error == null && socks5Config.remoteDns) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = colors.secondaryContainer,
+                                        contentColor = colors.onSecondaryContainer
+                                    ) {
+                                        Text(
+                                            text = "域名",
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                                 if (config.socks5Enabled && probeMatchesCurrent && state.socks5Probe.badgeText.isNotBlank()) {
                                     val ok = state.socks5Probe.success == true
                                     val testing = state.socks5Probe.testing
@@ -381,17 +397,13 @@ fun ConfigScreen(
                                     }
                                 }
                             }
-                            val activeMeta = buildList {
-                                if (socks5Config.remoteDns) add("域名")
-                                if (socks5Config.hasAuth) add("已认证")
-                            }.joinToString(" · ")
                             Text(
                                 text = when {
                                     !config.socks5Enabled && hasValidSavedProxy ->
                                         "已关闭 · ${savedProxyCandidate.displayEndpoint()}"
                                     !config.socks5Enabled -> "已关闭 · 走系统直连"
-                                    socks5Error == null && activeMeta.isNotEmpty() ->
-                                        "${socks5Config.displayEndpoint()} · $activeMeta"
+                                    socks5Error == null && socks5Config.hasAuth ->
+                                        "${socks5Config.displayEndpoint()} · 已认证"
                                     socks5Error == null ->
                                         socks5Config.displayEndpoint()
                                     else -> "未设置地址 · 点此填写"
@@ -851,8 +863,8 @@ private fun Socks5ProxyDialog(
                         val helperText = when {
                             endpointInput.isBlank() -> "支持 IPv4 / 域名 / [IPv6]:端口，默认 1080"
                             parseResult.error != null -> parseResult.error
-                            validConfig != null && validConfig.remoteDns -> "识别为 ${validConfig.displayEndpoint()} · UDP 域名直传"
-                            validConfig != null -> "识别为 ${validConfig.displayEndpoint()} · UDP"
+                            validConfig != null && validConfig.remoteDns -> "${validConfig.displayEndpoint()} · 域名直传"
+                            validConfig != null -> "${validConfig.displayEndpoint()} · UDP"
                             else -> ""
                         }
                         Text(
