@@ -726,9 +726,9 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         val readers = UsbCcidDeviceDetector.findReaders(this)
         val first = readers.firstOrNull()
         val text = when {
-            first == null -> "未检测到 USB CCID 读卡器（请开启手机 OTG 开关并插好 ESTKme-RED 或其他标准 CCID 读卡器）"
+            first == null -> "未检测到 USB CCID 读卡器（请开启手机 OTG 并插入）"
             first.hasPermission -> "✅ 已检测到 ${first.displayName} (${first.vidPidLabel}) · 已授权"
-            else -> "🔌 已检测到 ${first.displayName} (${first.vidPidLabel}) · 点击「授权 USB 访问」后即可使用"
+            else -> "🔌 已检测到 ${first.displayName} (${first.vidPidLabel}) · 点击下方「读取 USB 卡」将拉起系统 USB 授权"
         }
         uiState = uiState.copy(
             usbReaderDetected = first != null,

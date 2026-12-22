@@ -257,19 +257,11 @@ fun OpenVoWiFiApp(
                             )
                         }
 
-                        // 主内容区（Tab 0/1 已流式透出至悬浮底栏后方，Tab 2/3 随 Commit 5 切入流式铺底）
-                        val legacyBottomMod = if (state.currentTab <= 1) {
-                            Modifier
-                        } else {
-                            Modifier
-                                .navigationBarsPadding()
-                                .padding(bottom = 86.dp)
-                        }
+                        // 主内容区（全部 4 个 Tab 均流式透出至悬浮液态玻璃底栏后方）
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .then(legacyBottomMod)
                                 .graphicsLayer {
                                     transformOrigin = TransformOrigin(0.5f, 0f)
                                     scaleX = inboxDepthScale
