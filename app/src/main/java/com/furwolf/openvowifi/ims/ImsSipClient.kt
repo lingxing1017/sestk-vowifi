@@ -209,6 +209,9 @@ class ImsSipClient(
         tunnel.onTcpStreamData = { conn, chunk ->
             handleTcpChunk(conn, chunk)
         }
+        tunnel.onTcpConnClosed = { conn ->
+            tcpRxBuffers.remove(conn)
+        }
     }
 
     /**
@@ -375,7 +378,7 @@ class ImsSipClient(
                                     targetPort = sa.serverPortS
                                     useInnerIpsec = true
                                     securityVerifyHeader = combinedSecServer
-                                    log("    ✅ 已安装内层 SIP IPsec SA (alg=${sa.alg}, ealg=${sa.ealg}, server port-s=${sa.serverPortS})")
+                                    log("    ✅ 已安装内层 SIP IPsec SA (alg=${sa.alg}, ealg=${sa.ealg}, server port-s=${sa.serverPortS}, port-c=${sa.serverPortC})")
 
                                     // 若当前是 TCP 模式，切换到内层 IPsec 保护的 TCP 连接
                                     if (useTcp) {
@@ -1383,7 +1386,11 @@ class ImsSipClient(
         viaInnerIpsec: Boolean
     ) {
         if (closed.get()) return
-        val msg = parseSipMessage(payload) ?: return
+        val mode = if (fromTcpConn != null) "TCP" else "UDP"
+        val msg = parseSipMessage(payload) ?: run {
+            log("⚠️ 收到无法解析的 SIP 报文 (${payload.size}B, $mode, srcPort=$udpSrcPort -> dstPort=$udpDstPort, innerIPsec=$viaInnerIpsec)")
+            return
+        }
         if (msg.isResponse) {
             if (handleCallResponse(msg)) return
             val cseq = msg.cseqNum()
@@ -1398,7 +1405,6 @@ class ImsSipClient(
             return
         }
 
-        val mode = if (fromTcpConn != null) "TCP" else "UDP"
         val path = ReplyPath(fromTcpConn, udpSrcPort, udpDstPort, viaInnerIpsec)
         log("\n📩 收到 SIP 请求 ($mode): ${sipMethodForLog(msg.method)} (srcPort=$udpSrcPort -> dstPort=$udpDstPort, innerIPsec=$viaInnerIpsec)")
         when (msg.method) {
@@ -1829,6 +1835,7 @@ class ImsSipClient(
         tcpKeepaliveThread?.interrupt()
         tunnel.onUdpReceived = null
         tunnel.onTcpStreamData = null
+        tunnel.onTcpConnClosed = null
         try {
             synchronized(callLock) {
                 try {
