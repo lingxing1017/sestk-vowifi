@@ -22,7 +22,9 @@ data class SimProfileInfo(
     val isimImpi: String? = null,
     val isimDomain: String? = null,
     val isimImpu: String? = null,
-    val smscNumber: String? = null
+    val smscNumber: String? = null,
+    val usimAid: String = "",
+    val isimAid: String = ""
 ) {
     val mnc3: String get() = mnc.padStart(3, '0')
     val defaultEpdgFqdn: String get() = "epdg.epc.mnc$mnc3.mcc$mcc.pub.3gppnetwork.org"
@@ -56,10 +58,12 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     private var isimChannel: Channel? = null
     var activeReaderName: String = ""
         private set
+    var matchedUsimAid: String = ""
+        private set
+    var matchedIsimAid: String = ""
+        private set
 
     companion object {
-        private val AID_USIM_PREFIX = HexUtils.hexToBytes("A0000000871002")
-        private val AID_ISIM_PREFIX = HexUtils.hexToBytes("A0000000871004")
         private val THREE_DIGIT_MNC_MCCS = setOf(
             "302", "310", "311", "312", "313", "316", "334", "338", "342", "344",
             "346", "348", "350", "352", "354", "356", "358", "360", "365", "366",
@@ -68,8 +72,20 @@ class OmapiUsimClient(private val context: Context) : Closeable {
     }
 
     @Synchronized
-    fun connect(preferredReader: String? = null, log: (String) -> Unit): Boolean {
+    fun connect(
+        preferredReader: String? = null,
+        usimAidOverride: String = "",
+        isimAidOverride: String = "",
+        log: (String) -> Unit
+    ): Boolean {
         close()
+        if (usimAidOverride.isNotBlank() && SimAidResolver.parseValidAidHex(usimAidOverride) == null) {
+            log("⚠️ 自定义 USIM AID 格式无效（需为 10~32 位十六进制），已忽略并改用自动匹配")
+        }
+        if (isimAidOverride.isNotBlank() && SimAidResolver.parseValidAidHex(isimAidOverride) == null) {
+            log("⚠️ 自定义 ISIM AID 格式无效（需为 10~32 位十六进制），已忽略并改用自动匹配")
+        }
+
         val latch = CountDownLatch(1)
         val exec = Executors.newSingleThreadExecutor()
         executor = exec
@@ -101,34 +117,100 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         }
 
         for (reader in orderedReaders) {
+            var sess: Session? = null
             try {
-                val sess = reader.openSession()
-                val ch = openAppChannel(sess, AID_USIM_PREFIX)
-                if (ch != null) {
-                    session = sess
+                val activeSess = reader.openSession().also { sess = it }
+                val triedUsim = HashSet<String>()
+                var efDirAids: List<Pair<String, String>> = emptyList()
+                var lastErr: Throwable? = null
+
+                fun tryOpen(candidate: AidCandidate): Channel? {
+                    triedUsim.add(candidate.hex)
+                    return try {
+                        openAppChannel(activeSess, candidate.toBytes())
+                    } catch (e: SecurityException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastErr = e
+                        null
+                    }
+                }
+
+                // 1. 优先快速路径：用户自定义 AID 或 7 字节标准 USIM 前缀
+                var matchedUsim: Pair<AidCandidate, Channel>? = null
+                val quickCandidates = buildList {
+                    SimAidResolver.parseValidAidHex(usimAidOverride)?.let {
+                        add(AidCandidate("自定义 USIM AID", it))
+                    }
+                    add(AidCandidate("USIM前缀", SimAidResolver.USIM_PREFIX_HEX))
+                }
+                for (cand in quickCandidates) {
+                    if (cand.hex in triedUsim) continue
+                    val ch = tryOpen(cand)
+                    if (ch != null) {
+                        matchedUsim = cand to ch
+                        break
+                    }
+                }
+
+                // 2. 快速路径未命中（例如卡片不支持 7 字节部分 AID），尝试 EF_DIR 与内置常见完整 AID 回退
+                if (matchedUsim == null) {
+                    efDirAids = discoverAidsFromEfDir(activeSess)
+                    val allUsimCandidates = SimAidResolver.buildUsimCandidates(usimAidOverride, efDirAids)
+                    for (cand in allUsimCandidates) {
+                        if (cand.hex in triedUsim) continue
+                        val ch = tryOpen(cand)
+                        if (ch != null) {
+                            matchedUsim = cand to ch
+                            break
+                        }
+                    }
+                }
+
+                if (matchedUsim != null) {
+                    val (usimCand, ch) = matchedUsim
+                    session = activeSess
                     usimChannel = ch
                     activeReaderName = reader.name
-                    log("✅ OMAPI 已连接 ${reader.name} 并打开 USIM 逻辑通道")
+                    matchedUsimAid = usimCand.hex
+                    log("✅ OMAPI 已连接 ${reader.name} 并打开 USIM 逻辑通道 (${usimCand.label}: ${usimCand.hex})")
 
-                    // 顺便探测是否存在独立的 ISIM 应用（可选，很多卡为 USIM-only）
-                    isimChannel = try {
-                        openAppChannel(sess, AID_ISIM_PREFIX)?.also {
-                            log("✅ 检测到独立 ISIM 应用，已打开 ISIM 逻辑通道")
+                    // 顺便探测是否存在独立的 ISIM 应用（优先自定义 / EF_DIR / 7B 前缀 / 由 USIM 推导完整 AID）
+                    val isimCandidates = SimAidResolver.buildIsimCandidates(
+                        customOverride = isimAidOverride,
+                        efDirAids = efDirAids,
+                        matchedUsimAid = matchedUsimAid
+                    )
+                    for (isimCand in isimCandidates) {
+                        val iCh = try {
+                            openAppChannel(activeSess, isimCand.toBytes())
+                        } catch (_: SecurityException) {
+                            break
+                        } catch (_: Throwable) {
+                            null
                         }
-                    } catch (_: Throwable) {
-                        null
+                        if (iCh != null) {
+                            isimChannel = iCh
+                            matchedIsimAid = isimCand.hex
+                            log("✅ 检测到独立 ISIM 应用，已打开 ISIM 逻辑通道 (${isimCand.label}: ${isimCand.hex})")
+                            break
+                        }
                     }
                     if (isimChannel == null) {
                         log("ℹ️ 当前 Profile 无独立 ISIM，IMS 将自动复用 USIM 鉴权与派生身份")
                     }
                     return true
                 } else {
-                    sess.close()
+                    val errDetail = lastErr?.let { "（最后错误: ${it.javaClass.simpleName}: ${it.message}）" } ?: ""
+                    log("⚠️ ${reader.name} 打开 USIM 失败，已尝试 ${triedUsim.size} 个 AID$errDetail")
+                    activeSess.close()
                 }
             } catch (e: SecurityException) {
                 log("❌ ${reader.name} 打开 USIM 被拦截 (SecurityException): ${e.message}")
+                try { sess?.close() } catch (_: Throwable) {}
             } catch (e: Throwable) {
                 log("⚠️ ${reader.name} 打开 USIM 失败: ${e.javaClass.simpleName}: ${e.message}")
+                try { sess?.close() } catch (_: Throwable) {}
             }
         }
 
@@ -144,6 +226,29 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         } catch (_: Throwable) {
             sess.openLogicalChannel(aid, 0x04.toByte())
         }
+    }
+
+    private fun discoverAidsFromEfDir(sess: Session): List<Pair<String, String>> {
+        val found = mutableListOf<Pair<String, String>>()
+        var ch: Channel? = null
+        try {
+            ch = sess.openLogicalChannel(null) ?: return found
+            val selResp = transmitWithAutoGetResponse(ch, HexUtils.hexToBytes("00A40804022F00"))
+            val sw = HexUtils.getStatusWord(selResp)
+            if (sw == "9000" || sw.startsWith("61")) {
+                for (rec in 1..6) {
+                    val recData = readRecord(ch, rec) ?: break
+                    val aid = SimAidResolver.extractAidFromEfDirRecord(recData, includesStatusWord = false)
+                    if (aid != null) {
+                        found.add("EF_DIR#$rec" to HexUtils.bytesToHex(aid))
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            try { ch?.close() } catch (_: Throwable) {}
+        }
+        return found
     }
 
     @Synchronized
@@ -221,7 +326,9 @@ class OmapiUsimClient(private val context: Context) : Closeable {
             isimImpi = isimImpi,
             isimDomain = isimDomain,
             isimImpu = isimImpu,
-            smscNumber = smsc
+            smscNumber = smsc,
+            usimAid = matchedUsimAid,
+            isimAid = matchedIsimAid
         )
     }
 
@@ -638,5 +745,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         session = null
         seService = null
         executor = null
+        matchedUsimAid = ""
+        matchedIsimAid = ""
     }
 }

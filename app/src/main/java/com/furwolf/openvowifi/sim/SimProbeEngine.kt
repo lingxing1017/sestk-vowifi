@@ -35,9 +35,6 @@ class SimProbeEngine(private val context: Context) {
         private val AID_ARA_M = hexToBytes("A00000015141434C00")
         // GSMA SGP.22 ISD-R AID (EasyEUICC 等 LPA 使用)
         private val AID_ISDR = hexToBytes("A0000005591010FFFFFFFF8900000100")
-        // 3GPP USIM / ISIM 部分匹配前缀
-        private val AID_USIM_PREFIX = hexToBytes("A0000000871002")
-        private val AID_ISIM_PREFIX = hexToBytes("A0000000871004")
 
         // GP SEAC GET DATA (ALL ARA-M rules)
         private val APDU_ARAM_GET_ALL = hexToBytes("80CAFF4000")
@@ -75,13 +72,21 @@ class SimProbeEngine(private val context: Context) {
         fun getStatusWord(resp: ByteArray?): String = HexUtils.getStatusWord(resp)
     }
 
-    fun runAllProbes(log: (String) -> Unit) {
+    fun runAllProbes(log: (String) -> Unit) = runAllProbes("", "", log)
+
+    fun runAllProbes(
+        usimAidOverride: String = "",
+        isimAidOverride: String = "",
+        log: (String) -> Unit
+    ) {
         val summary = Summary()
 
         log("========================================")
         log("SIM / OMAPI VoWiFi 兼容性诊断")
         log("========================================")
         printDeviceAndAppInfo(log)
+        SimAidResolver.parseValidAidHex(usimAidOverride)?.let { log("自定义 USIM AID     : $it") }
+        SimAidResolver.parseValidAidHex(isimAidOverride)?.let { log("自定义 ISIM AID     : $it") }
 
         log("\n----------------------------------------")
         log("[测试 1] Android Carrier Privileges & Telephony 鉴权")
@@ -91,7 +96,7 @@ class SimProbeEngine(private val context: Context) {
         log("\n----------------------------------------")
         log("[测试 2] Android OMAPI (SecureElement) 探测")
         log("----------------------------------------")
-        probeOmapi(summary, log)
+        probeOmapi(summary, usimAidOverride, isimAidOverride, log)
 
         log("\n========================================")
         log("【综合结论】")
@@ -117,6 +122,7 @@ class SimProbeEngine(private val context: Context) {
             else -> {
                 log("👉 未打开 USIM 通道。检查在位卡槽、活动 Profile 和卡片的 ARA-M 放行范围。")
                 log("   若提示 no APDU access allowed，请到系统 SIM 工具箱 → eSTK.ME → Settings → ARA-M SHA-1，检查已写入上方指纹。")
+                log("   若卡片不支持 7 字节部分 AID（返回 6A82），请在「配置 → 高级参数」填写该 Profile 的完整 16 字节 USIM AID 后重测。")
             }
         }
     }
@@ -235,7 +241,12 @@ class SimProbeEngine(private val context: Context) {
         }
     }
 
-    private fun probeOmapi(summary: Summary, log: (String) -> Unit) {
+    private fun probeOmapi(
+        summary: Summary,
+        usimAidOverride: String,
+        isimAidOverride: String,
+        log: (String) -> Unit
+    ) {
         val latch = CountDownLatch(1)
         val executor = Executors.newSingleThreadExecutor()
         var seService: SEService? = null
@@ -282,7 +293,7 @@ class SimProbeEngine(private val context: Context) {
 
                     // 2c. 尝试探测 EF_DIR 获取真实 AID，再测试 USIM / ISIM 通道与 AUTHENTICATE
                     val discoveredAids = probeEfDir(session, log)
-                    probeUsimAndIsim(session, discoveredAids, summary, log)
+                    probeUsimAndIsim(session, discoveredAids, usimAidOverride, isimAidOverride, summary, log)
 
                 } catch (e: Throwable) {
                     log("  打开 Session 失败: ${e.javaClass.simpleName}: ${e.message}")
@@ -373,7 +384,7 @@ class SimProbeEngine(private val context: Context) {
                     val recResp = channel.transmit(readCmd)
                     val recSw = getStatusWord(recResp)
                     if (recSw == "9000" && recResp.size > 2) {
-                        val aid = extractAidFromEfDirRecord(recResp)
+                        val aid = SimAidResolver.extractAidFromEfDirRecord(recResp, includesStatusWord = true)
                         if (aid != null) {
                             val hex = bytesToHex(aid)
                             log("    发现 EF_DIR 记录#$rec AID: $hex")
@@ -397,43 +408,43 @@ class SimProbeEngine(private val context: Context) {
     private fun probeUsimAndIsim(
         session: Session,
         discoveredAids: List<Pair<String, ByteArray>>,
+        usimAidOverride: String,
+        isimAidOverride: String,
         summary: Summary,
         log: (String) -> Unit
     ) {
         log("  [2c-2] 尝试打开 USIM / ISIM 通道并发送无害 AKA 测试指令...")
-        val candidates = mutableListOf<Pair<String, ByteArray>>()
-        // 优先测试从 EF_DIR 发现的真实 USIM/ISIM AID
-        for ((name, aid) in discoveredAids) {
-            val hex = bytesToHex(aid)
-            if (hex.startsWith("A0000000871002") || hex.startsWith("A0000000871004")) {
-                candidates.add(name to aid)
-            }
-        }
-        // 补充标准部分匹配前缀
-        candidates.add("USIM前缀" to AID_USIM_PREFIX)
-        candidates.add("ISIM前缀" to AID_ISIM_PREFIX)
-
+        val discoveredHex = discoveredAids.map { (name, aid) -> name to bytesToHex(aid) }
+        val usimCandidates = SimAidResolver.buildUsimCandidates(usimAidOverride, discoveredHex)
         val authApdu = buildFakeAkaAuthenticateApdu()
 
-        for ((label, aid) in candidates) {
+        var blockedBySecurity = false
+        var matchedUsimHex = ""
+
+        fun tryProbeCandidate(candidate: AidCandidate, isUsim: Boolean): Boolean {
             var channel: Channel? = null
             try {
-                log("    尝试 [$label] AID=${bytesToHex(aid)}...")
+                log("    尝试 [${candidate.label}] AID=${candidate.hex}...")
+                val aidBytes = candidate.toBytes()
                 channel = try {
-                    session.openLogicalChannel(aid, 0x00.toByte())
+                    session.openLogicalChannel(aidBytes, 0x00.toByte())
                 } catch (e: Throwable) {
                     // 部分手机/卡片 P2=0x04 才能选中
                     if (e is SecurityException) throw e
-                    session.openLogicalChannel(aid, 0x04.toByte())
+                    session.openLogicalChannel(aidBytes, 0x04.toByte())
                 }
 
                 if (channel == null) {
                     log("      返回 null (未匹配到此 AID)")
-                    continue
+                    return false
                 }
 
-                val isUsim = bytesToHex(aid).startsWith("A0000000871002")
-                if (isUsim) summary.omapiUsimOpened = true else summary.omapiIsimOpened = true
+                if (isUsim) {
+                    summary.omapiUsimOpened = true
+                    matchedUsimHex = candidate.hex
+                } else {
+                    summary.omapiIsimOpened = true
+                }
                 log("      ✅ 通道打开成功！SELECT SW=${getStatusWord(channel.selectResponse)}")
 
                 // 发送测试 AUTHENTICATE APDU
@@ -444,7 +455,7 @@ class SimProbeEngine(private val context: Context) {
                 when {
                     sw == "9862" -> {
                         if (isUsim) summary.omapiUsimAuthReachedCard = true
-                        log("      ✅ SW=9862 (测试挑战 MAC 校验失败属正常现象，确认 USIM AKA 引擎可正常访问)")
+                        log("      ✅ SW=9862 (测试挑战 MAC 校验失败属正常现象，确认 ${if (isUsim) "USIM" else "ISIM"} AKA 引擎可正常访问)")
                     }
                     sw.startsWith("61") || sw == "9000" -> {
                         if (isUsim) summary.omapiUsimAuthReachedCard = true
@@ -457,41 +468,31 @@ class SimProbeEngine(private val context: Context) {
                         log("      ℹ️ 卡片返回状态字: $sw")
                     }
                 }
+                return true
             } catch (e: SecurityException) {
+                blockedBySecurity = true
                 log("      ❌ 被拦截: SecurityException (${e.message})")
+                return false
             } catch (e: Throwable) {
                 log("      失败: ${e.javaClass.simpleName}: ${e.message}")
+                return false
             } finally {
                 try { channel?.close() } catch (_: Throwable) {}
             }
         }
-    }
 
-    /**
-     * 从 EF_DIR 记录 (61 <len> [4F <aidLen> <AID> ...]) 中提取 AID
-     */
-    private fun extractAidFromEfDirRecord(record: ByteArray): ByteArray? {
-        if (record.size < 6) return null
-        var i = 0
-        // 去掉末尾 2 字节 SW
-        val end = record.size - 2
-        while (i < end - 2) {
-            if (record[i] == 0x61.toByte()) {
-                val tplLen = record[i + 1].toInt() and 0xFF
-                var j = i + 2
-                val tplEnd = minOf(j + tplLen, end)
-                while (j < tplEnd - 2) {
-                    val tag = record[j].toInt() and 0xFF
-                    val len = record[j + 1].toInt() and 0xFF
-                    if (tag == 0x4F && j + 2 + len <= tplEnd) {
-                        return record.copyOfRange(j + 2, j + 2 + len)
-                    }
-                    j += 2 + len
-                }
-                break
-            }
-            i++
+        for (candidate in usimCandidates) {
+            if (tryProbeCandidate(candidate, isUsim = true) || blockedBySecurity) break
         }
-        return null
+        if (blockedBySecurity) return
+
+        val isimCandidates = SimAidResolver.buildIsimCandidates(
+            customOverride = isimAidOverride,
+            efDirAids = discoveredHex,
+            matchedUsimAid = matchedUsimHex
+        )
+        for (candidate in isimCandidates) {
+            if (tryProbeCandidate(candidate, isUsim = false) || blockedBySecurity) break
+        }
     }
 }
