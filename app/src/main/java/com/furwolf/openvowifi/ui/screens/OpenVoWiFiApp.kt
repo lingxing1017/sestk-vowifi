@@ -10,19 +10,20 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -31,31 +32,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.Dialpad
-import androidx.compose.material.icons.rounded.Sms
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.WifiCalling3
-import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -64,8 +50,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -81,8 +68,14 @@ import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
+import com.furwolf.openvowifi.ui.components.LiquidGlassDock
+import com.furwolf.openvowifi.ui.theme.GlassPill
+import com.furwolf.openvowifi.ui.theme.LiquidGlassBackdrop
+import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import com.furwolf.openvowifi.ui.theme.LocalGlassBackdrop
+import com.furwolf.openvowifi.ui.theme.glassBackdropSource
+import com.furwolf.openvowifi.ui.theme.rememberGlassBackdropState
 import kotlinx.coroutines.delay
-import me.sestk.vowifi.R
 import java.util.Locale
 
 data class Socks5ProbeUiState(
@@ -168,333 +161,294 @@ fun OpenVoWiFiApp(
     state: OpenVoWiFiUiState,
     actions: OpenVoWiFiActions
 ) {
-    val view = LocalView.current
-    val scheme = MaterialTheme.colorScheme
-    val navigationColors = NavigationBarItemDefaults.colors(
-        selectedIconColor = scheme.onPrimaryContainer,
-        selectedTextColor = scheme.primary,
-        indicatorColor = scheme.primaryContainer,
-        unselectedIconColor = scheme.onSurfaceVariant,
-        unselectedTextColor = scheme.onSurfaceVariant
-    )
+    val backdropState = rememberGlassBackdropState()
     val inChatDetail = state.currentTab == 0 && state.activeChatPeer != null
     val hasActiveCall = state.activeCall != null && state.activeCall.state != ImsSipClient.CallState.IDLE
     val showMiniCallBanner = hasActiveCall && state.callMinimized
     val showFullCallOverlay = hasActiveCall && !state.callMinimized
 
-    // 保留最近一次打开的联系人名，确保聊天页向右滑出动画期间不闪空
+    // 保留最近一次打开的联系人名，确保聊天页滑出动画期间不闪空
     var lastChatPeer by remember { mutableStateOf(state.activeChatPeer) }
     if (state.activeChatPeer != null) lastChatPeer = state.activeChatPeer
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            topBar = {
-                Column {
-                    OpenVoWiFiTopBar(
-                        connState = state.connState,
-                        statusText = state.statusText,
-                        phoneLabel = state.phoneLabel,
-                        onToggleOnline = { actions.onToggleOnline(state.connState) }
-                    )
-                    if (showMiniCallBanner) {
-                        MiniCallBanner(
-                            call = state.activeCall!!,
-                            addStatusBarPadding = false,
-                            onExpand = { actions.onMinimizeCall(false) }
-                        )
-                    }
-                }
-            },
-            bottomBar = {
-                NavigationBar(
-                    containerColor = scheme.surface,
-                    tonalElevation = 0.dp
-                ) {
-                    NavigationBarItem(
-                        selected = state.currentTab == 0,
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            actions.onSelectTab(0)
-                        },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (state.totalUnread > 0) {
-                                        Badge {
-                                            Text(if (state.totalUnread > 99) "99+" else state.totalUnread.toString())
-                                        }
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Rounded.Sms, contentDescription = null)
-                            }
-                        },
-                        colors = navigationColors,
-                        label = { Text("短信") }
-                    )
-                    NavigationBarItem(
-                        selected = state.currentTab == 1,
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            actions.onSelectTab(1)
-                        },
-                        icon = { Icon(Icons.Rounded.Dialpad, contentDescription = null) },
-                        colors = navigationColors,
-                        label = { Text("电话") }
-                    )
-                    NavigationBarItem(
-                        selected = state.currentTab == 2,
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            actions.onSelectTab(2)
-                        },
-                        icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
-                        colors = navigationColors,
-                        label = { Text("配置") }
-                    )
-                    NavigationBarItem(
-                        selected = state.currentTab == 3,
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            actions.onSelectTab(3)
-                        },
-                        icon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
-                        colors = navigationColors,
-                        label = { Text("日志") }
-                    )
-                }
-            }
-        ) { innerPadding ->
+    CompositionLocalProvider(LocalGlassBackdrop provides backdropState) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 底层：极光环境画布 + 轻透顶栏 + 各页内容（录入 Backdrop GraphicsLayer 供悬浮底栏与抽屉实时模糊）
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
+                    .glassBackdropSource(backdropState)
             ) {
-                Crossfade(
-                    targetState = state.currentTab,
-                    animationSpec = tween(durationMillis = 180),
-                    label = "tabCrossfade"
-                ) { tab ->
-                    when (tab) {
-                        0 -> SmsInboxScreen(
-                            conversations = state.conversations,
+                LiquidGlassBackdrop(connState = state.connState) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                            )
+                    ) {
+                        if (showMiniCallBanner) {
+                            MiniCallBanner(
+                                call = state.activeCall,
+                                addStatusBarPadding = false,
+                                onExpand = { actions.onMinimizeCall(false) }
+                            )
+                        }
+
+                        LiquidGlassTopBar(
+                            currentTab = state.currentTab,
+                            connState = state.connState,
+                            statusText = state.statusText,
+                            phoneLabel = state.phoneLabel,
+                            onToggleOnline = { actions.onToggleOnline(state.connState) }
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(bottom = 86.dp)
+                        ) {
+                            Crossfade(
+                                targetState = state.currentTab,
+                                animationSpec = tween(durationMillis = 180),
+                                label = "tabCrossfade"
+                            ) { tab ->
+                                when (tab) {
+                                    0 -> SmsInboxScreen(
+                                        conversations = state.conversations,
+                                        isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
+                                        onOpenChat = actions::onOpenChat,
+                                        onDeleteConversation = actions::onDeleteConversation
+                                    )
+                                    1 -> DialerScreen(
+                                        isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
+                                        hasMicPermission = state.hasMicPermission,
+                                        callLogs = state.callLogs,
+                                        onRequestMicPermission = actions::onRequestMicPermission,
+                                        onPlaceCall = actions::onPlaceCall,
+                                        onDeleteCallLog = actions::onDeleteCallLog,
+                                        onClearCallLogs = actions::onClearCallLogs
+                                    )
+                                    2 -> ConfigScreen(
+                                        state = state,
+                                        onUpdateConfig = actions::onUpdateConfig,
+                                        onReadCard = actions::onReadCard,
+                                        onRefreshUsbReader = actions::onRefreshUsbReader,
+                                        onRequestUsbPermission = actions::onRequestUsbPermission,
+                                        onDiscoverAidViaShizuku = actions::onDiscoverAidViaShizuku,
+                                        onApplyDiscoveredSlotAids = actions::onApplyDiscoveredSlotAids,
+                                        onDismissDiscoveredSlotAids = actions::onDismissDiscoveredSlotAids,
+                                        onTestEpdg = actions::onTestEpdg,
+                                        onTestSocks5Proxy = actions::onTestSocks5Proxy,
+                                        onRunSimProbe = actions::onRunSimProbe,
+                                        onTestEnvelope = actions::onTestEnvelope,
+                                        onRequestNotifPermission = actions::onRequestNotifPermission
+                                    )
+                                    3 -> LogScreen(
+                                        lines = state.logLines,
+                                        onClear = actions::onClearLogs,
+                                        onCopyAll = { actions.onCopyText("调试日志", state.logLines.joinToString("\n")) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 悬浮层：固定全宽液态玻璃底部导航栏（结构 1，带实时模糊与水滴凸透镜拖动）
+            LiquidGlassDock(
+                selectedTab = state.currentTab,
+                unreadCount = state.totalUnread,
+                visible = !inChatDetail,
+                onSelectTab = actions::onSelectTab,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+            )
+
+            // 短信聊天页（将在 Commit 3 升级为底部上浮液态玻璃统一面板）
+            AnimatedVisibility(
+                visible = inChatDetail,
+                enter = slideInHorizontally(tween(240)) { it } + fadeIn(tween(180)),
+                exit = slideOutHorizontally(tween(220)) { it } + fadeOut(tween(160))
+            ) {
+                lastChatPeer?.let { peer ->
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (showMiniCallBanner) {
+                            MiniCallBanner(
+                                call = state.activeCall,
+                                addStatusBarPadding = true,
+                                onExpand = { actions.onMinimizeCall(false) }
+                            )
+                        }
+                        SmsChatScreen(
+                            peer = peer,
+                            messages = state.chatMessages,
                             isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
-                            onOpenChat = actions::onOpenChat,
-                            onDeleteConversation = actions::onDeleteConversation
-                        )
-                        1 -> DialerScreen(
-                            isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
-                            hasMicPermission = state.hasMicPermission,
-                            callLogs = state.callLogs,
-                            onRequestMicPermission = actions::onRequestMicPermission,
-                            onPlaceCall = actions::onPlaceCall,
-                            onDeleteCallLog = actions::onDeleteCallLog,
-                            onClearCallLogs = actions::onClearCallLogs
-                        )
-                        2 -> ConfigScreen(
-                            state = state,
-                            onUpdateConfig = actions::onUpdateConfig,
-                            onReadCard = actions::onReadCard,
-                            onRefreshUsbReader = actions::onRefreshUsbReader,
-                            onRequestUsbPermission = actions::onRequestUsbPermission,
-                            onDiscoverAidViaShizuku = actions::onDiscoverAidViaShizuku,
-                            onApplyDiscoveredSlotAids = actions::onApplyDiscoveredSlotAids,
-                            onDismissDiscoveredSlotAids = actions::onDismissDiscoveredSlotAids,
-                            onTestEpdg = actions::onTestEpdg,
-                            onTestSocks5Proxy = actions::onTestSocks5Proxy,
-                            onRunSimProbe = actions::onRunSimProbe,
-                            onTestEnvelope = actions::onTestEnvelope,
-                            onRequestNotifPermission = actions::onRequestNotifPermission
-                        )
-                        3 -> LogScreen(
-                            lines = state.logLines,
-                            onClear = actions::onClearLogs,
-                            onCopyAll = { actions.onCopyText("调试日志", state.logLines.joinToString("\n")) }
+                            consumeStatusBarInset = !showMiniCallBanner,
+                            onBack = actions::onCloseChat,
+                            onSendSms = { text -> actions.onSendSms(peer, text) },
+                            onCallPeer = { actions.onPlaceCall(peer) },
+                            onDeleteConversation = { actions.onDeleteConversation(peer) },
+                            onCopyText = actions::onCopyText
                         )
                     }
                 }
             }
-        }
 
-        // 短信聊天页独立全屏滑入层：不与主 Scaffold 叠加状态栏高度，返回时底层收件箱不跳动
-        AnimatedVisibility(
-            visible = inChatDetail,
-            enter = slideInHorizontally(tween(240)) { it } + fadeIn(tween(180)),
-            exit = slideOutHorizontally(tween(220)) { it } + fadeOut(tween(160))
-        ) {
-            lastChatPeer?.let { peer ->
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (showMiniCallBanner) {
-                        MiniCallBanner(
-                            call = state.activeCall!!,
-                            addStatusBarPadding = true,
-                            onExpand = { actions.onMinimizeCall(false) }
-                        )
-                    }
-                    SmsChatScreen(
-                        peer = peer,
-                        messages = state.chatMessages,
-                        isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
-                        consumeStatusBarInset = !showMiniCallBanner,
-                        onBack = actions::onCloseChat,
-                        onSendSms = { text -> actions.onSendSms(peer, text) },
-                        onCallPeer = { actions.onPlaceCall(peer) },
-                        onDeleteConversation = { actions.onDeleteConversation(peer) },
-                        onCopyText = actions::onCopyText
+            // 全屏语音通话浮层
+            AnimatedVisibility(
+                visible = showFullCallOverlay,
+                enter = fadeIn() + slideInVertically { it / 6 },
+                exit = fadeOut() + slideOutVertically { it / 6 }
+            ) {
+                state.activeCall?.let { call ->
+                    CallOverlayScreen(
+                        call = call,
+                        isMuted = state.isMuted,
+                        isSpeakerOn = state.isSpeakerOn,
+                        onMinimize = { actions.onMinimizeCall(true) },
+                        onAnswer = actions::onAnswerCall,
+                        onHangup = actions::onHangupCall,
+                        onToggleMute = actions::onToggleMute,
+                        onToggleSpeaker = actions::onToggleSpeaker,
+                        onSendDtmf = actions::onSendDtmf
                     )
                 }
-            }
-        }
-
-        // 微信式全屏语音通话浮层
-        AnimatedVisibility(
-            visible = showFullCallOverlay,
-            enter = fadeIn() + slideInVertically { it / 6 },
-            exit = fadeOut() + slideOutVertically { it / 6 }
-        ) {
-            state.activeCall?.let { call ->
-                CallOverlayScreen(
-                    call = call,
-                    isMuted = state.isMuted,
-                    isSpeakerOn = state.isSpeakerOn,
-                    onMinimize = { actions.onMinimizeCall(true) },
-                    onAnswer = actions::onAnswerCall,
-                    onHangup = actions::onHangupCall,
-                    onToggleMute = actions::onToggleMute,
-                    onToggleSpeaker = actions::onToggleSpeaker,
-                    onSendDtmf = actions::onSendDtmf
-                )
             }
         }
     }
 }
 
 @Composable
-private fun OpenVoWiFiTopBar(
+private fun LiquidGlassTopBar(
+    currentTab: Int,
     connState: VoWiFiForegroundService.ConnState,
     statusText: String,
     phoneLabel: String,
-    onToggleOnline: () -> Unit
+    onToggleOnline: () -> Unit,
+    onTitleClick: (() -> Unit)? = null
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val (stateLabel, fallbackDetail, actionLabel) = when (connState) {
-        VoWiFiForegroundService.ConnState.OFFLINE -> Triple("未上线", "上线后可收发短信和接打电话", "上线")
-        VoWiFiForegroundService.ConnState.CONNECTING -> Triple("正在连接", "正在建立运营商连接", "取消连接")
-        VoWiFiForegroundService.ConnState.ONLINE -> Triple("已上线", "IMS 已注册", "断开")
-    }
-    val detail = if (connState == VoWiFiForegroundService.ConnState.ONLINE && phoneLabel.isNotBlank()) {
-        phoneLabel
-    } else {
-        statusText.takeUnless { it.isBlank() || it == stateLabel } ?: fallbackDetail
-    }
-    val (panelColor, panelContent) = when (connState) {
-        VoWiFiForegroundService.ConnState.OFFLINE -> scheme.surfaceContainer to scheme.onSurface
-        VoWiFiForegroundService.ConnState.CONNECTING -> scheme.tertiaryContainer to scheme.onTertiaryContainer
-        VoWiFiForegroundService.ConnState.ONLINE -> scheme.primaryContainer to scheme.onPrimaryContainer
-    }
-    val actionPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+    val glass = LiquidGlassTheme.colors
+    val view = LocalView.current
 
-    Surface(color = scheme.surface) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
+    val pageTitle = when (currentTab) {
+        0 -> "短信"
+        1 -> "电话"
+        2 -> "配置"
+        else -> "日志"
+    }
+    val subtitle = when (connState) {
+        VoWiFiForegroundService.ConnState.ONLINE -> phoneLabel.ifBlank { "IMS 已注册" }
+        VoWiFiForegroundService.ConnState.CONNECTING ->
+            statusText.takeIf { it.isNotBlank() && it != "未上线" } ?: "正在连接…"
+        VoWiFiForegroundService.ConnState.OFFLINE -> "离线"
+    }
+    val capsuleLabel = when (connState) {
+        VoWiFiForegroundService.ConnState.ONLINE -> "已上线"
+        VoWiFiForegroundService.ConnState.CONNECTING -> "连接中"
+        VoWiFiForegroundService.ConnState.OFFLINE -> "未上线"
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Column(
                 modifier = Modifier
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                    .widthIn(max = 720.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .weight(1f)
+                    .then(if (onTitleClick != null) Modifier.clickable(onClick = onTitleClick) else Modifier)
+                    .semantics(mergeDescendants = true) {
+                        liveRegion = LiveRegionMode.Polite
+                    }
+            ) {
+                Text(
+                    text = pageTitle,
+                    fontSize = 26.sp,
+                    lineHeight = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                    color = glass.fg,
+                    maxLines = 1
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = glass.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            GlassPill(
+                shadowElevation = 6.dp,
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onToggleOnline()
+                },
+                modifier = Modifier.height(40.dp)
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SestkBrandMark(Modifier.size(38.dp))
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.3).sp
-                    )
-                }
-
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = panelColor,
-                    contentColor = panelContent
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 10.dp, top = 3.dp, end = 8.dp, bottom = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            modifier = Modifier.size(34.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            color = panelContent.copy(alpha = 0.09f),
-                            contentColor = panelContent
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (connState == VoWiFiForegroundService.ConnState.CONNECTING) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(17.dp),
-                                        color = panelContent,
-                                        strokeWidth = 2.dp
+                    when (connState) {
+                        VoWiFiForegroundService.ConnState.ONLINE -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .shadow(
+                                        elevation = 6.dp,
+                                        shape = CircleShape,
+                                        ambientColor = glass.online,
+                                        spotColor = glass.online
                                     )
-                                } else {
-                                    Icon(
-                                        imageVector = if (connState == VoWiFiForegroundService.ConnState.ONLINE) {
-                                            Icons.Rounded.WifiCalling3
-                                        } else {
-                                            Icons.Rounded.WifiOff
-                                        },
-                                        contentDescription = null,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {
-                                liveRegion = LiveRegionMode.Polite
-                            }
-                        ) {
-                            Text(
-                                text = stateLabel,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = detail,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                    .clip(CircleShape)
+                                    .background(glass.online)
                             )
                         }
-
-                        if (connState == VoWiFiForegroundService.ConnState.OFFLINE) {
-                            Button(onClick = onToggleOnline, contentPadding = actionPadding) {
-                                Text(actionLabel)
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = onToggleOnline,
-                                contentPadding = actionPadding,
-                                border = BorderStroke(1.dp, panelContent.copy(alpha = 0.55f)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = panelContent)
-                            ) {
-                                Text(actionLabel)
-                            }
+                        VoWiFiForegroundService.ConnState.CONNECTING -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                color = glass.warn,
+                                strokeWidth = 2.dp
+                            )
+                        }
+                        VoWiFiForegroundService.ConnState.OFFLINE -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(glass.muted.copy(alpha = 0.72f))
+                            )
                         }
                     }
+                    Text(
+                        text = capsuleLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = glass.fg,
+                        maxLines = 1
+                    )
                 }
             }
-            HorizontalDivider(color = scheme.outlineVariant)
         }
     }
 }
