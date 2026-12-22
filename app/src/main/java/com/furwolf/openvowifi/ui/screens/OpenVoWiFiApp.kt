@@ -97,7 +97,7 @@ data class Socks5ProbeUiState(
 
     companion object {
         fun keyFor(config: Socks5ProxyConfig): String =
-            "${config.displayEndpoint()}|${config.username}|${config.password.length}|${config.password.hashCode()}"
+            "${config.displayEndpoint()}|${config.username}|${config.password.length}|${config.password.hashCode()}|${config.remoteDns}"
     }
 }
 

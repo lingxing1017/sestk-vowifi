@@ -39,7 +39,8 @@ data class VoWiFiConfig(
     val socks5Host: String = "",
     val socks5Port: String = "",
     val socks5Username: String = "",
-    val socks5Password: String = ""
+    val socks5Password: String = "",
+    val socks5RemoteDns: Boolean = false
 ) {
     fun toSocks5ProxyConfig(): Socks5ProxyConfig {
         val rawPort = socks5Port.trim()
@@ -49,7 +50,8 @@ data class VoWiFiConfig(
             host = socks5Host,
             port = parsedPort,
             username = socks5Username,
-            password = socks5Password
+            password = socks5Password,
+            remoteDns = socks5RemoteDns
         )
     }
 }
@@ -264,7 +266,8 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
         socks5Host = prefs.getString("socks5_host", "") ?: "",
         socks5Port = prefs.getString("socks5_port", "") ?: "",
         socks5Username = prefs.getString("socks5_username", "") ?: "",
-        socks5Password = prefs.getString("socks5_password", "") ?: ""
+        socks5Password = prefs.getString("socks5_password", "") ?: "",
+        socks5RemoteDns = prefs.getBoolean("socks5_remote_dns", false)
     )
 
     fun saveConfig(cfg: VoWiFiConfig) {
@@ -281,6 +284,7 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
             .putString("socks5_port", cfg.socks5Port.trim())
             .putString("socks5_username", cfg.socks5Username)
             .putString("socks5_password", cfg.socks5Password)
+            .putBoolean("socks5_remote_dns", cfg.socks5RemoteDns)
             .apply()
     }
 }

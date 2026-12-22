@@ -381,13 +381,17 @@ fun ConfigScreen(
                                     }
                                 }
                             }
+                            val activeMeta = buildList {
+                                if (socks5Config.remoteDns) add("域名")
+                                if (socks5Config.hasAuth) add("已认证")
+                            }.joinToString(" · ")
                             Text(
                                 text = when {
                                     !config.socks5Enabled && hasValidSavedProxy ->
                                         "已关闭 · ${savedProxyCandidate.displayEndpoint()}"
                                     !config.socks5Enabled -> "已关闭 · 走系统直连"
-                                    socks5Error == null && socks5Config.hasAuth ->
-                                        "${socks5Config.displayEndpoint()} · 已认证"
+                                    socks5Error == null && activeMeta.isNotEmpty() ->
+                                        "${socks5Config.displayEndpoint()} · $activeMeta"
                                     socks5Error == null ->
                                         socks5Config.displayEndpoint()
                                     else -> "未设置地址 · 点此填写"
@@ -562,7 +566,8 @@ fun ConfigScreen(
                     socks5Host = savedProxy.cleanHost,
                     socks5Port = savedProxy.port.toString(),
                     socks5Username = savedProxy.username,
-                    socks5Password = savedProxy.password
+                    socks5Password = savedProxy.password,
+                    socks5RemoteDns = savedProxy.remoteDns
                 )
                 config = next
                 onUpdateConfig(next, true)
@@ -740,6 +745,7 @@ private fun Socks5ProxyDialog(
         }
     }
     var endpointInput by rememberSaveable { mutableStateOf(initialEndpoint) }
+    var remoteDns by rememberSaveable { mutableStateOf(initialConfig.socks5RemoteDns) }
     var needAuth by rememberSaveable {
         mutableStateOf(initialConfig.socks5Username.isNotEmpty() || initialConfig.socks5Password.isNotEmpty())
     }
@@ -747,11 +753,12 @@ private fun Socks5ProxyDialog(
     var password by rememberSaveable { mutableStateOf(initialConfig.socks5Password) }
     var showPassword by rememberSaveable { mutableStateOf(false) }
 
-    val parseResult = remember(endpointInput, needAuth, username, password) {
+    val parseResult = remember(endpointInput, remoteDns, needAuth, username, password) {
         Socks5ProxyConfig.parseEndpointInput(
             raw = endpointInput,
             username = if (needAuth) username else "",
-            password = if (needAuth) password else ""
+            password = if (needAuth) password else "",
+            remoteDns = remoteDns
         )
     }
     val validConfig = parseResult.config
@@ -778,6 +785,7 @@ private fun Socks5ProxyDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -799,10 +807,15 @@ private fun Socks5ProxyDialog(
                         value = endpointInput,
                         onValueChange = { raw ->
                             val uriCheck = Socks5ProxyConfig.parseEndpointInput(raw)
-                            if (uriCheck.extractedCredentials && uriCheck.config != null) {
-                                needAuth = true
-                                username = uriCheck.config.username
-                                password = uriCheck.config.password
+                            if ((uriCheck.extractedCredentials || uriCheck.extractedRemoteDns) && uriCheck.config != null) {
+                                if (uriCheck.extractedCredentials) {
+                                    needAuth = true
+                                    username = uriCheck.config.username
+                                    password = uriCheck.config.password
+                                }
+                                if (uriCheck.extractedRemoteDns) {
+                                    remoteDns = true
+                                }
                                 endpointInput = uriCheck.config.displayEndpoint()
                             } else {
                                 endpointInput = raw
@@ -838,6 +851,7 @@ private fun Socks5ProxyDialog(
                         val helperText = when {
                             endpointInput.isBlank() -> "支持 IPv4 / 域名 / [IPv6]:端口，默认 1080"
                             parseResult.error != null -> parseResult.error
+                            validConfig != null && validConfig.remoteDns -> "识别为 ${validConfig.displayEndpoint()} · UDP 域名直传"
                             validConfig != null -> "识别为 ${validConfig.displayEndpoint()} · UDP"
                             else -> ""
                         }
@@ -875,6 +889,36 @@ private fun Socks5ProxyDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { remoteDns = !remoteDns }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "向代理传递域名",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "跳过本机 DNS，便于 Clash/mihomo 按域名分流",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = remoteDns,
+                        onCheckedChange = { remoteDns = it }
+                    )
                 }
 
                 Column {
