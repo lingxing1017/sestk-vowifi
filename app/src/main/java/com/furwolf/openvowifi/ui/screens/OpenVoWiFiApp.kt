@@ -29,20 +29,16 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -242,7 +238,6 @@ fun OpenVoWiFiApp(
                             if (showMiniCallBanner) {
                                 MiniCallBanner(
                                     call = state.activeCall,
-                                    addStatusBarPadding = false,
                                     onExpand = { actions.onMinimizeCall(false) }
                                 )
                             }
@@ -576,9 +571,9 @@ private fun LiquidGlassTopBar(
 @Composable
 private fun MiniCallBanner(
     call: ImsSipClient.ActiveCallInfo,
-    addStatusBarPadding: Boolean,
     onExpand: () -> Unit
 ) {
+    val glass = LiquidGlassTheme.colors
     var elapsedSec by remember(call.callId, call.startedAtMs) { mutableLongStateOf(0L) }
     LaunchedEffect(call.state, call.startedAtMs) {
         while (call.state == ImsSipClient.CallState.ACTIVE && call.startedAtMs > 0L) {
@@ -589,40 +584,68 @@ private fun MiniCallBanner(
     val label = when (call.state) {
         ImsSipClient.CallState.ACTIVE -> {
             val dur = String.format(Locale.US, "%02d:%02d", elapsedSec / 60, elapsedSec % 60)
-            "正在与 ${call.peerDisplay} 通话 ($dur) · 点击返回"
+            "正在通话 ${call.peerDisplay} · $dur"
         }
-        ImsSipClient.CallState.INCOMING_RINGING -> "语音来电 ${call.peerDisplay} · 点击接听"
-        else -> "正在呼叫 ${call.peerDisplay} · 点击返回"
+        ImsSipClient.CallState.INCOMING_RINGING -> "语音来电 ${call.peerDisplay}"
+        else -> "正在呼叫 ${call.peerDisplay}"
     }
+    val actionHint = if (call.state == ImsSipClient.CallState.INCOMING_RINGING) "接听" else "返回"
 
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onExpand() }
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
+        GlassPill(
+            shadowElevation = 6.dp,
+            onClick = onExpand,
             modifier = Modifier
+                .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .then(if (addStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
-                .padding(horizontal = 16.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Call,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .shadow(
+                                elevation = 6.dp,
+                                shape = CircleShape,
+                                ambientColor = glass.callGreen,
+                                spotColor = glass.callGreen
+                            )
+                            .clip(CircleShape)
+                            .background(glass.callGreen)
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = glass.fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = actionHint,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = glass.accent
+                )
+            }
         }
     }
 }
