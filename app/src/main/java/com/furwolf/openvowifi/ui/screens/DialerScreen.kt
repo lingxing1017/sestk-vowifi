@@ -7,12 +7,13 @@ import android.media.ToneGenerator
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,6 +58,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -85,6 +88,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.furwolf.openvowifi.data.CallLogEntity
 import com.furwolf.openvowifi.data.CallLogRepository
 import java.text.SimpleDateFormat
@@ -132,7 +136,7 @@ fun DialerScreen(
     val context = LocalContext.current
     val view = LocalView.current
     var number by rememberSaveable { mutableStateOf("") }
-    var dialpadVisible by rememberSaveable { mutableStateOf(true) }
+    var dialpadVisible by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<CallLogEntity?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
 
@@ -305,32 +309,7 @@ fun DialerScreen(
             }
         }
 
-        // 右下角悬浮按钮：拨号盘收起时出现，点击重新拉起拨号盘
-        AnimatedVisibility(
-            visible = !dialpadVisible,
-            enter = scaleIn(tween(180)) + fadeIn(tween(180)),
-            exit = scaleOut(tween(140)) + fadeOut(tween(140)),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 20.dp)
-        ) {
-            FloatingActionButton(
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    dialpadVisible = true
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = CircleShape
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Dialpad,
-                    contentDescription = "打开拨号盘"
-                )
-            }
-        }
-
-        // 上层底部抽屉：拨号盘（占据约半屏空间）
+        // 上层底部抽屉：拨号盘（默认收起，点击右下角按钮展开/收起）
         AnimatedVisibility(
             visible = dialpadVisible,
             enter = slideInVertically(tween(240)) { it } + fadeIn(tween(180)),
@@ -346,6 +325,63 @@ fun DialerScreen(
                     if (number.isNotBlank()) onPlaceCall(number)
                 }
             )
+        }
+
+        // 右下角常驻圆形悬浮按钮：原地点击切换唤出/收起拨号盘，位置与短信页 + 按钮对齐
+        val fabContainerColor by animateColorAsState(
+            targetValue = if (dialpadVisible) MaterialTheme.colorScheme.surfaceVariant
+            else MaterialTheme.colorScheme.primary,
+            animationSpec = tween(200),
+            label = "dialpadFabContainer"
+        )
+        val fabContentColor by animateColorAsState(
+            targetValue = if (dialpadVisible) MaterialTheme.colorScheme.onSurfaceVariant
+            else MaterialTheme.colorScheme.onPrimary,
+            animationSpec = tween(200),
+            label = "dialpadFabContent"
+        )
+        val fabElevation by animateDpAsState(
+            targetValue = if (dialpadVisible) 0.dp else 6.dp,
+            animationSpec = tween(200),
+            label = "dialpadFabElevation"
+        )
+        FloatingActionButton(
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                dialpadVisible = !dialpadVisible
+            },
+            containerColor = fabContainerColor,
+            contentColor = fabContentColor,
+            shape = CircleShape,
+            elevation = FloatingActionButtonDefaults.elevation(
+                defaultElevation = fabElevation,
+                pressedElevation = fabElevation,
+                focusedElevation = fabElevation,
+                hoveredElevation = fabElevation
+            ),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 20.dp)
+                .zIndex(1f)
+        ) {
+            Crossfade(
+                targetState = dialpadVisible,
+                animationSpec = tween(180),
+                label = "dialpadFabIcon"
+            ) { expanded ->
+                if (expanded) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "收起拨号盘",
+                        modifier = Modifier.size(28.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Dialpad,
+                        contentDescription = "打开拨号盘"
+                    )
+                }
+            }
         }
     }
 
@@ -460,7 +496,7 @@ private fun DialpadDrawerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 10.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 17.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // 顶部抽屉把手（点击也可收起拨号盘）
@@ -480,7 +516,7 @@ private fun DialpadDrawerSheet(
                 )
             }
 
-            // 号码输入栏：默认隐藏，输入号码后自动平滑展开（长按也可粘贴）
+            // 号码输入栏：默认隐藏，输入号码后自动平滑展开（长按号码可粘贴，右侧退格支持点按删一位/长按清空）
             AnimatedVisibility(
                 visible = number.isNotEmpty(),
                 enter = expandVertically(tween(180)) + fadeIn(tween(160)),
@@ -490,27 +526,61 @@ private fun DialpadDrawerSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = onPaste
-                            )
                     ) {
-                        Text(
-                            text = number,
-                            fontSize = if (number.length > 13) 22.sp else 28.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        )
+                        Spacer(Modifier.width(40.dp))
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = onPaste
+                                )
+                        ) {
+                            Text(
+                                text = number,
+                                fontSize = if (number.length > 13) 21.sp else 27.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                        if (number.isNotEmpty()) onNumberChange(number.dropLast(1))
+                                    },
+                                    onLongClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        onNumberChange("")
+                                    }
+                                )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                                    contentDescription = "退位",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
@@ -578,22 +648,25 @@ private fun DialpadDrawerSheet(
 
             Spacer(Modifier.height(14.dp))
 
-            // 底部操作行：左 剪贴板粘贴 | 中 绿色呼叫按钮 | 右 退格（长按清空）
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(32.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // 底部操作行：左 剪贴板粘贴 | 中 绿色呼叫按钮 | 右 预留给右下角常驻收起按钮，垂直与水平完全对称
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(62.dp)
             ) {
-                // 左：粘贴剪贴板按钮
+                // 左：粘贴剪贴板按钮（56dp 圆形，与右侧常驻按钮完全对称）
                 FilledTonalIconButton(
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         onPaste()
                     },
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(56.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.ContentPaste,
@@ -618,7 +691,9 @@ private fun DialpadDrawerSheet(
                     ),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp),
                     contentPadding = PaddingValues(0.dp),
-                    modifier = Modifier.size(62.dp)
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(62.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Call,
@@ -626,42 +701,7 @@ private fun DialpadDrawerSheet(
                         modifier = Modifier.size(28.dp)
                     )
                 }
-
-                // 右：退位按钮（点击删除一位，长按全部清空）
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(
-                        alpha = if (number.isNotEmpty()) 0.7f else 0.3f
-                    ),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            enabled = number.isNotEmpty(),
-                            onClick = {
-                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                if (number.isNotEmpty()) onNumberChange(number.dropLast(1))
-                            },
-                            onLongClick = {
-                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                onNumberChange("")
-                            }
-                        )
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                            contentDescription = "退位",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = if (number.isNotEmpty()) 1f else 0.38f
-                            ),
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
             }
-
-            Spacer(Modifier.height(6.dp))
         }
     }
 }
