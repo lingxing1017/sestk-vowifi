@@ -24,7 +24,8 @@ data class Socks5ProxyConfig(
     val host: String = "",
     val port: Int = DEFAULT_PORT,
     val username: String = "",
-    val password: String = ""
+    val password: String = "",
+    val remoteDns: Boolean = false
 ) {
     val cleanHost: String
         get() = normalizeHost(host)
@@ -59,6 +60,7 @@ data class Socks5ProxyConfig(
         data class EndpointParseResult(
             val config: Socks5ProxyConfig? = null,
             val extractedCredentials: Boolean = false,
+            val extractedRemoteDns: Boolean = false,
             val error: String? = null
         )
 
@@ -82,7 +84,8 @@ data class Socks5ProxyConfig(
         fun parseEndpointInput(
             raw: String,
             username: String = "",
-            password: String = ""
+            password: String = "",
+            remoteDns: Boolean = false
         ): EndpointParseResult {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) {
@@ -96,12 +99,18 @@ data class Socks5ProxyConfig(
                 val uriParsed = parseSocksUriOrNull(trimmed)
                     ?: return EndpointParseResult(error = "SOCKS5 链接格式无效，示例 socks5://host:1080")
                 val hasUriCreds = uriParsed.hasAuth
+                val uriForcesRemoteDns = uriParsed.remoteDns
                 val merged = uriParsed.copy(
                     username = if (hasUriCreds) uriParsed.username else username,
-                    password = if (hasUriCreds) uriParsed.password else password
+                    password = if (hasUriCreds) uriParsed.password else password,
+                    remoteDns = if (uriForcesRemoteDns) true else remoteDns
                 )
                 merged.validateError()?.let { return EndpointParseResult(error = it) }
-                return EndpointParseResult(config = merged, extractedCredentials = hasUriCreds)
+                return EndpointParseResult(
+                    config = merged,
+                    extractedCredentials = hasUriCreds,
+                    extractedRemoteDns = uriForcesRemoteDns
+                )
             }
 
             if (trimmed.any { it.isWhitespace() || it == '/' || it == '@' }) {
@@ -145,7 +154,8 @@ data class Socks5ProxyConfig(
                 host = parsedHost,
                 port = parsedPort,
                 username = username,
-                password = password
+                password = password,
+                remoteDns = remoteDns
             )
             cfg.validateError()?.let { return EndpointParseResult(error = it) }
             return EndpointParseResult(config = cfg, extractedCredentials = false)
@@ -157,8 +167,9 @@ data class Socks5ProxyConfig(
          */
         fun parseSocksUriOrNull(raw: String): Socks5ProxyConfig? {
             val trimmed = raw.trim()
+            val isRemoteDnsUri = trimmed.startsWith("socks5h://", ignoreCase = true)
             val body = when {
-                trimmed.startsWith("socks5h://", ignoreCase = true) -> trimmed.substring(10)
+                isRemoteDnsUri -> trimmed.substring(10)
                 trimmed.startsWith("socks5://", ignoreCase = true) -> trimmed.substring(9)
                 else -> return null
             }.substringBefore('/').trim()
@@ -212,7 +223,8 @@ data class Socks5ProxyConfig(
                 host = parsedHost.trim(),
                 port = parsedPort,
                 username = user,
-                password = pass
+                password = pass,
+                remoteDns = isRemoteDnsUri
             )
         }
     }
@@ -221,7 +233,8 @@ data class Socks5ProxyConfig(
 data class ReceivedDatagram(
     val length: Int,
     val sourceAddr: InetAddress?,
-    val sourcePort: Int
+    val sourcePort: Int,
+    val sourceHost: String? = sourceAddr?.hostAddress
 )
 
 /**
@@ -236,6 +249,10 @@ interface UdpTransport : Closeable {
 
     fun setSoTimeout(timeoutMs: Int)
     fun send(data: ByteArray, length: Int = data.size, targetAddr: InetAddress, targetPort: Int)
+    fun sendToHost(data: ByteArray, length: Int = data.size, targetHost: String, targetPort: Int) {
+        val addr = DnsPacketCodec.parseIpLiteralOrNull(targetHost) ?: InetAddress.getByName(targetHost)
+        send(data, length, addr, targetPort)
+    }
     fun receive(buffer: ByteArray): ReceivedDatagram
 }
 
@@ -380,7 +397,7 @@ internal object Socks5Codec {
      * 按 RFC 1928 §7：不支持分片重组的实现必须丢弃 FRAG != 0 的报文，此处返回 null。
      */
     fun decodeUdpResponse(raw: ByteArray, length: Int): DecodedUdpPacket? {
-        if (length < 10 || length > raw.size) return null
+        if (length < 7 || length > raw.size) return null
         if (raw[0].toInt() != 0 || raw[1].toInt() != 0) return null
         if (raw[2].toInt() != 0) return null // FRAG != 0 -> drop
 
@@ -443,7 +460,8 @@ class Socks5UdpTransport private constructor(
     val relayAddress: InetAddress,
     val relayPort: Int,
     private val proxyEndpointLabel: String,
-    private val authEnabled: Boolean
+    private val authEnabled: Boolean,
+    private val remoteDnsEnabled: Boolean
 ) : UdpTransport {
 
     private val closed = AtomicBoolean(false)
@@ -471,7 +489,8 @@ class Socks5UdpTransport private constructor(
                 if (it.contains(':')) "[$it]:$relayPort" else "$it:$relayPort"
             }
             val authText = if (authEnabled) "认证=用户名密码" else "认证=无"
-            return "SOCKS5 $proxyEndpointLabel -> UDP Relay $relayText ($authText)"
+            val modeText = if (remoteDnsEnabled) ", 域名直传" else ""
+            return "SOCKS5 $proxyEndpointLabel -> UDP Relay $relayText ($authText$modeText)"
         }
 
     init {
@@ -515,6 +534,19 @@ class Socks5UdpTransport private constructor(
         udpSocket.send(DatagramPacket(framed, framed.size, relayAddress, relayPort))
     }
 
+    override fun sendToHost(data: ByteArray, length: Int, targetHost: String, targetPort: Int) {
+        if (isClosed) {
+            throw SocketException(controlDropReason ?: "SOCKS5 UDP 通道已关闭")
+        }
+        val literal = DnsPacketCodec.parseIpLiteralOrNull(targetHost)
+        val framed = if (literal != null) {
+            Socks5Codec.encodeUdpRequest(literal, targetPort, data, length)
+        } else {
+            Socks5Codec.encodeUdpRequestByDomain(targetHost.trim(), targetPort, data, length)
+        }
+        udpSocket.send(DatagramPacket(framed, framed.size, relayAddress, relayPort))
+    }
+
     override fun receive(buffer: ByteArray): ReceivedDatagram {
         synchronized(rxLock) {
             val neededSize = buffer.size + 300
@@ -539,7 +571,7 @@ class Socks5UdpTransport private constructor(
                 val decoded = Socks5Codec.decodeUdpResponse(rxBuffer, dp.length) ?: continue
                 val copyLen = minOf(decoded.payloadLength, buffer.size)
                 System.arraycopy(rxBuffer, decoded.payloadOffset, buffer, 0, copyLen)
-                return ReceivedDatagram(copyLen, decoded.sourceAddr, decoded.sourcePort)
+                return ReceivedDatagram(copyLen, decoded.sourceAddr, decoded.sourcePort, decoded.sourceHost)
             }
         }
     }
@@ -596,7 +628,8 @@ class Socks5UdpTransport private constructor(
                     relayAddress = relayAddr,
                     relayPort = bndPort,
                     proxyEndpointLabel = config.displayEndpoint(),
-                    authEnabled = config.hasAuth
+                    authEnabled = config.hasAuth,
+                    remoteDnsEnabled = config.remoteDns
                 )
             } catch (e: Throwable) {
                 runCatching { udp?.close() }

@@ -40,7 +40,9 @@ class Socks5UdpTransportTest {
         assertNotNull(v6)
         assertEquals("::1", v6!!.cleanHost)
         assertEquals(7890, v6.port)
+        assertTrue(v6.remoteDns)
         assertEquals("[::1]:7890", v6.displayEndpoint())
+        assertFalse(uri.remoteDns)
 
         assertNull(Socks5ProxyConfig.parseSocksUriOrNull("127.0.0.1:7890"))
         assertNotNull(Socks5ProxyConfig(enabled = true, host = "127.0.0.1:7890", port = 1080).validateError())
@@ -71,13 +73,21 @@ class Socks5UdpTransportTest {
         assertEquals("2001:db8::1", v6.config?.cleanHost)
         assertEquals(10808, v6.config?.port)
 
-        val uri = Socks5ProxyConfig.parseEndpointInput("socks5://alice:sec@gb.example:9000")
+        val uri = Socks5ProxyConfig.parseEndpointInput("socks5://alice:sec@gb.example:9000", remoteDns = true)
         assertNull(uri.error)
         assertTrue(uri.extractedCredentials)
+        assertFalse(uri.extractedRemoteDns)
         assertEquals("gb.example", uri.config?.cleanHost)
         assertEquals(9000, uri.config?.port)
         assertEquals("alice", uri.config?.username)
         assertEquals("sec", uri.config?.password)
+        assertEquals(true, uri.config?.remoteDns)
+
+        val uriH = Socks5ProxyConfig.parseEndpointInput("socks5h://gb.example:9000", remoteDns = false)
+        assertNull(uriH.error)
+        assertFalse(uriH.extractedCredentials)
+        assertTrue(uriH.extractedRemoteDns)
+        assertEquals(true, uriH.config?.remoteDns)
 
         assertNotNull(Socks5ProxyConfig.parseEndpointInput("http://127.0.0.1:7890").error)
         assertNotNull(Socks5ProxyConfig.parseEndpointInput("127.0.0.1:99999").error)
@@ -234,12 +244,40 @@ class Socks5UdpTransportTest {
         }
     }
 
+    @Test
+    fun sendToHostUsesSocks5DomainAtypAndHandlesDomainResponse() {
+        val observedDomains = mutableListOf<Pair<String, Int>>()
+        MockSocks5Server(
+            udpDomainHandler = { host, port, payload ->
+                observedDomains.add(host to port)
+                "DOMAIN_OK:".toByteArray() + payload
+            }
+        ).use { server ->
+            val cfg = Socks5ProxyConfig(enabled = true, host = "127.0.0.1", port = server.tcpPort, remoteDns = true)
+            Socks5UdpTransport.connect(cfg).use { transport ->
+                assertTrue(transport.routeSummary.contains("域名直传"))
+                transport.setSoTimeout(2_000)
+                val targetDomain = "epdg.epc.mnc020.mcc234.pub.3gppnetwork.org"
+                val payload = "IKE_INIT_DOMAIN".toByteArray()
+                transport.sendToHost(payload, payload.size, targetDomain, 500)
+
+                val rx = ByteArray(1024)
+                val recv = transport.receive(rx)
+                assertEquals(listOf(targetDomain to 500), observedDomains)
+                assertEquals(targetDomain, recv.sourceHost)
+                assertEquals(500, recv.sourcePort)
+                assertArrayEquals("DOMAIN_OK:".toByteArray() + payload, rx.copyOf(recv.length))
+            }
+        }
+    }
+
     internal class MockSocks5Server(
         private val requireUser: String? = null,
         private val requirePass: String? = null,
         private val advertiseAnyBindAddr: Boolean = false,
         private val udpReplyCode: Int = 0x00,
         private val udpHandler: ((targetAddr: InetAddress, targetPort: Int, payload: ByteArray) -> ByteArray?)? = null,
+        private val udpDomainHandler: ((targetHost: String, targetPort: Int, payload: ByteArray) -> ByteArray?)? = null,
         private val tcpConnectHandler: ((targetAddr: InetAddress, targetPort: Int, socket: Socket) -> Unit)? = null
     ) : Closeable {
 
@@ -361,14 +399,24 @@ class Socks5UdpTransportTest {
                     break
                 }
                 val decoded = Socks5Codec.decodeUdpResponse(buf, dp.length) ?: continue
-                val targetAddr = decoded.sourceAddr ?: continue
                 val payload = buf.copyOfRange(decoded.payloadOffset, decoded.payloadOffset + decoded.payloadLength)
-                val responsePayload = if (udpHandler != null) {
-                    udpHandler.invoke(targetAddr, decoded.sourcePort, payload)
+                val targetAddr = decoded.sourceAddr
+                val framed = if (targetAddr != null) {
+                    val responsePayload = if (udpHandler != null) {
+                        udpHandler.invoke(targetAddr, decoded.sourcePort, payload)
+                    } else {
+                        "ECHO:".toByteArray() + payload
+                    } ?: continue
+                    Socks5Codec.encodeUdpRequest(targetAddr, decoded.sourcePort, responsePayload)
                 } else {
-                    "ECHO:".toByteArray() + payload
-                } ?: continue
-                val framed = Socks5Codec.encodeUdpRequest(targetAddr, decoded.sourcePort, responsePayload)
+                    val targetHost = decoded.sourceHost ?: continue
+                    val responsePayload = if (udpDomainHandler != null) {
+                        udpDomainHandler.invoke(targetHost, decoded.sourcePort, payload)
+                    } else {
+                        "ECHO:".toByteArray() + payload
+                    } ?: continue
+                    Socks5Codec.encodeUdpRequestByDomain(targetHost, decoded.sourcePort, responsePayload)
+                }
                 udpRelay.send(DatagramPacket(framed, framed.size, dp.address, dp.port))
             }
         }

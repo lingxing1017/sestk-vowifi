@@ -75,7 +75,8 @@ internal object TunnelFixtures {
         transport: UdpTransport,
         marker: Boolean = true,
         ipv6: Boolean = false,
-        remoteAddr: InetAddress = InetAddress.getLoopbackAddress()
+        remoteAddr: InetAddress = InetAddress.getLoopbackAddress(),
+        remoteHost: String? = null
     ): IkeV2EpdgClient.LiveEpdgTunnel {
         val ike = IkeCrypto.NegotiatedIkeSuite(20, 128, 5, 0, 14)
         val child = IkeCrypto.NegotiatedChildSuite(20, 128, 0)
@@ -85,7 +86,8 @@ internal object TunnelFixtures {
             IkeCrypto.IkeSaKeys(ike, key(32, 29), ByteArray(0), ByteArray(0), key(20, 39), key(20, 59), key(32, 69), key(32, 79)),
             IkeCrypto.ChildSaKeys(child, key(4, 89), key(4, 99), key(20, 109), ByteArray(0), key(20, 129), ByteArray(0)),
             1, if (ipv6) emptyList() else listOf("10.0.0.1/32"), if (ipv6) listOf("2001:db8::1/128") else emptyList(),
-            if (ipv6) emptyList() else listOf("10.0.0.2"), if (ipv6) listOf("2001:db8::2") else emptyList()
+            if (ipv6) emptyList() else listOf("10.0.0.2"), if (ipv6) listOf("2001:db8::2") else emptyList(),
+            remoteHost = remoteHost
         )
     }
 

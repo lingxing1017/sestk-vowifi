@@ -85,8 +85,12 @@ class IkeV2EpdgClient {
         val internalIpv4: List<String>,
         val internalIpv6: List<String>,
         val pcscfIpv4: List<String>,
-        val pcscfIpv6: List<String>
-    )
+        val pcscfIpv6: List<String>,
+        val remoteHost: String? = null
+    ) {
+        val remoteEndpointLabel: String
+            get() = "${remoteHost ?: remoteAddr.hostAddress}:$remotePort"
+    }
 
     data class EpdgResult(
         val success: Boolean,
@@ -142,13 +146,28 @@ class IkeV2EpdgClient {
         log("目标 APN (IDr)    : $apnClean")
         log("初始 NAI (IDi)    : ${maskNaiForLog(initialNai)}")
         if (socks5Proxy.enabled) {
-            log("UDP 代理通道      : SOCKS5 ${socks5Proxy.displayEndpoint()} (${if (socks5Proxy.hasAuth) "用户名密码认证" else "无认证"})")
+            val modeText = if (socks5Proxy.remoteDns) "域名直传" else "IP 模式"
+            log("UDP 代理通道      : SOCKS5 ${socks5Proxy.displayEndpoint()} (${if (socks5Proxy.hasAuth) "用户名密码认证" else "无认证"}, $modeText)")
         }
 
-        // 1. DNS 解析（启用 SOCKS5 时优先经代理侧解析以避开本机 fake-ip / DNS 污染）
-        val remoteAddr: InetAddress = resolveEpdgRemoteAddress(epdgHost, socks5Proxy, log)
-            ?: return EpdgResult(false, failureReason = "DNS 解析或 SOCKS5 代理初始化失败 ($epdgHost)")
-        log("选用 ePDG 地址    : ${remoteAddr.hostAddress}")
+        // 1. 目标寻址：启用 SOCKS5 域名直传且目标为域名时，直接将域名写入 SOCKS5 UDP 头 (ATYP=0x03)
+        //    交给代理侧完成分流与解析；否则解析出具体 IP 锁定单一 ePDG 节点。
+        val literalAddr = DnsPacketCodec.parseIpLiteralOrNull(epdgHost)
+        val useProxyDomain = socks5Proxy.enabled && socks5Proxy.remoteDns && literalAddr == null
+        val remoteHostForProxy: String?
+        val remoteAddr: InetAddress
+        if (useProxyDomain) {
+            remoteHostForProxy = epdgHost
+            remoteAddr = InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0))
+            log("代理目标寻址      : 域名直传 ($epdgHost，跳过客户端 DNS，由代理按域名分流与解析)")
+        } else {
+            remoteHostForProxy = null
+            remoteAddr = literalAddr?.also {
+                log("目标地址为 IP 字面量，跳过 DNS 解析")
+            } ?: resolveEpdgRemoteAddress(epdgHost, socks5Proxy, log)
+                ?: return EpdgResult(false, failureReason = "DNS 解析或 SOCKS5 代理初始化失败 ($epdgHost)")
+            log("选用 ePDG 地址    : ${remoteAddr.hostAddress}")
+        }
 
         val wlanDomain = "wlan.mnc${profile.mnc3}.mcc${profile.mcc}.3gppnetwork.org"
         val apnOiGprs = "$apnClean.mnc${profile.mnc3}.mcc${profile.mcc}.gprs"
@@ -180,6 +199,7 @@ class IkeV2EpdgClient {
             val outcome = connectOnce(
                 usimClient = usimClient,
                 remoteAddr = remoteAddr,
+                remoteHost = remoteHostForProxy,
                 initialIdentity = cfg.nai,
                 idrValue = cfg.idr,
                 eapOnlyNotify = cfg.eapOnlyNotify,
@@ -256,6 +276,7 @@ class IkeV2EpdgClient {
     private fun connectOnce(
         usimClient: UsimClient,
         remoteAddr: InetAddress,
+        remoteHost: String?,
         initialIdentity: String,
         idrValue: String,
         eapOnlyNotify: Boolean,
@@ -357,13 +378,17 @@ class IkeV2EpdgClient {
                     payloads = initPayloads
                 )
 
-                log("\n>>> [Step 1] 发送 IKE_SA_INIT -> ${remoteAddr.hostAddress}:500 (DH=$currentDhGroup, ${realMessage1.size}B)")
-                val initTimeoutReason = if (transport.isProxied) {
-                    "IKE_SA_INIT 经 SOCKS5 代理超时无响应（请确认代理与上游节点已开启 UDP 转发并放行 UDP 500/4500）"
-                } else {
-                    "IKE_SA_INIT 超时无响应（请检查运营商是否屏蔽当前IP/网络是否放行UDP 500）"
+                val targetLabel = remoteHost ?: remoteAddr.hostAddress
+                log("\n>>> [Step 1] 发送 IKE_SA_INIT -> $targetLabel:500 (DH=$currentDhGroup, ${realMessage1.size}B)")
+                val initTimeoutReason = when {
+                    remoteHost != null ->
+                        "IKE_SA_INIT 经 SOCKS5 代理（域名直传）超时无响应（请确认代理支持 UDP 域名转发 ATYP=0x03，或关闭「向代理传递域名」改用 IP 模式）"
+                    transport.isProxied ->
+                        "IKE_SA_INIT 经 SOCKS5 代理超时无响应（请确认代理与上游节点已开启 UDP 转发并放行 UDP 500/4500）"
+                    else ->
+                        "IKE_SA_INIT 超时无响应（请检查运营商是否屏蔽当前IP/网络是否放行UDP 500）"
                 }
-                val respRaw = sendAndReceive(transport, remoteAddr, 500, false, realMessage1, log)
+                val respRaw = sendAndReceive(transport, remoteAddr, remoteHost, 500, false, realMessage1, log)
                     ?: return AttemptOutcome(EpdgResult(false, failureReason = initTimeoutReason))
 
                 if (respRaw.size < 28) {
@@ -464,7 +489,7 @@ class IkeV2EpdgClient {
             var msgId = 1
             log("\n>>> [Step 2] 发送 IKE_AUTH #$msgId (启动 EAP 认证 + 请求 IMS IP / P-CSCF) -> :$targetPort")
             var respPayloads = sendEncryptedAndReceive(
-                transport, remoteAddr, targetPort, usePort4500,
+                transport, remoteAddr, remoteHost, targetPort, usePort4500,
                 ikeKeys, spiI, spiR, EXCH_IKE_AUTH, msgId, auth1Inner, log
             ) ?: return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = "IKE_AUTH #1 超时无响应"))
 
@@ -628,7 +653,8 @@ class IkeV2EpdgClient {
                                     internalIpv4 = baseResult.internalIpv4,
                                     internalIpv6 = baseResult.internalIpv6,
                                     pcscfIpv4 = baseResult.pcscfIpv4,
-                                    pcscfIpv6 = baseResult.pcscfIpv6
+                                    pcscfIpv6 = baseResult.pcscfIpv6,
+                                    remoteHost = remoteHost
                                 )
                             )
                         )
@@ -639,7 +665,7 @@ class IkeV2EpdgClient {
                         val delBody = byteArrayOf(1, 0, 0, 0) // Protocol=IKE(1), SPI size=0, Num SPIs=0
                         log("\n>>> [清理] 发送 INFORMATIONAL DELETE 释放测试隧道...")
                         sendEncryptedAndReceive(
-                            transport, remoteAddr, targetPort, usePort4500,
+                            transport, remoteAddr, remoteHost, targetPort, usePort4500,
                             ikeKeys, spiI, spiR, EXCH_INFORMATIONAL, msgId,
                             listOf(Payload(PL_DELETE, delBody)), log
                         )
@@ -710,7 +736,7 @@ class IkeV2EpdgClient {
                         msgId++
                         log("\n>>> [Step 4] 发送最终 IKE_AUTH #$msgId (携带 MSK AUTH)...")
                         respPayloads = sendEncryptedAndReceive(
-                            transport, remoteAddr, targetPort, usePort4500,
+                            transport, remoteAddr, remoteHost, targetPort, usePort4500,
                             ikeKeys, spiI, spiR, EXCH_IKE_AUTH, msgId,
                             listOf(Payload(PL_AUTH, authBody)), log
                         ) ?: return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = "最终 IKE_AUTH 超时无响应"))
@@ -801,7 +827,7 @@ class IkeV2EpdgClient {
                         msgId++
                         log("\n>>> [Step 3] 发送 IKE_AUTH #$msgId (携带 EAP-Response, ${eapResponse.size}B)...")
                         respPayloads = sendEncryptedAndReceive(
-                            transport, remoteAddr, targetPort, usePort4500,
+                            transport, remoteAddr, remoteHost, targetPort, usePort4500,
                             ikeKeys, spiI, spiR, EXCH_IKE_AUTH, msgId,
                             listOf(Payload(PL_EAP, eapResponse)), log
                         ) ?: return AttemptOutcome(EpdgResult(false, negotiatedIkeSuite = suite.toString(), failureReason = "IKE_AUTH #$msgId 超时无响应"))
@@ -841,6 +867,7 @@ class IkeV2EpdgClient {
     private fun sendEncryptedAndReceive(
         transport: UdpTransport,
         remoteAddr: InetAddress,
+        remoteHost: String?,
         port: Int,
         addNonEspMarker: Boolean,
         keys: IkeCrypto.IkeSaKeys,
@@ -871,7 +898,11 @@ class IkeV2EpdgClient {
         var loggedPlaintextDrop = false
 
         for (retry in 1..2) {
-            transport.send(wireBytes, wireBytes.size, remoteAddr, port)
+            if (remoteHost != null) {
+                transport.sendToHost(wireBytes, wireBytes.size, remoteHost, port)
+            } else {
+                transport.send(wireBytes, wireBytes.size, remoteAddr, port)
+            }
             val deadline = System.currentTimeMillis() + 7000
             while (System.currentTimeMillis() < deadline) {
                 val buf = ByteArray(8192)
@@ -957,6 +988,7 @@ class IkeV2EpdgClient {
     private fun sendAndReceive(
         transport: UdpTransport,
         remoteAddr: InetAddress,
+        remoteHost: String?,
         port: Int,
         addNonEspMarker: Boolean,
         ikePacket: ByteArray,
@@ -964,7 +996,11 @@ class IkeV2EpdgClient {
     ): ByteArray? {
         val wire = wrapUdpWire(ikePacket, addNonEspMarker)
         for (retry in 1..2) {
-            transport.send(wire, wire.size, remoteAddr, port)
+            if (remoteHost != null) {
+                transport.sendToHost(wire, wire.size, remoteHost, port)
+            } else {
+                transport.send(wire, wire.size, remoteAddr, port)
+            }
             val deadline = System.currentTimeMillis() + 7000
             while (System.currentTimeMillis() < deadline) {
                 val buf = ByteArray(8192)

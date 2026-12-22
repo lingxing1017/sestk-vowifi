@@ -196,6 +196,11 @@ object Socks5DnsResolver {
         InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))
     )
 
+    val DEFAULT_DNS_HOSTS: List<String> = listOf(
+        "one.one.one.one",
+        "dns.google"
+    )
+
     data class ResolveResult(
         val addresses: List<InetAddress>,
         val viaProtocol: String,
@@ -306,6 +311,7 @@ object Socks5DnsResolver {
         config: Socks5ProxyConfig,
         testDomain: String = "one.one.one.one",
         dnsServers: List<InetAddress> = DEFAULT_DNS_SERVERS,
+        dnsHosts: List<String> = DEFAULT_DNS_HOSTS,
         dnsPort: Int = 53,
         udpTimeoutMs: Int = 3_000,
         log: (String) -> Unit
@@ -317,8 +323,9 @@ object Socks5DnsResolver {
             return ProbeResult(false, null, "参数无效", validationError)
         }
         val queryDomain = testDomain.trim().ifBlank { "one.one.one.one" }
+        val modeLabel = if (normalizedConfig.remoteDns) "域名直传" else "IP 模式"
         log("══ SOCKS5 UDP 代理连通性测试 ══")
-        log("目标代理 : ${normalizedConfig.displayEndpoint()} (${if (normalizedConfig.hasAuth) "用户名密码认证" else "无认证"})")
+        log("目标代理 : ${normalizedConfig.displayEndpoint()} (${if (normalizedConfig.hasAuth) "用户名密码认证" else "无认证"}, $modeLabel)")
 
         val startMs = System.currentTimeMillis()
         return try {
@@ -327,6 +334,34 @@ object Socks5DnsResolver {
                 log("✅ TCP 握手与 UDP ASSOCIATE 成功 (${handshakeMs}ms)")
                 log("   通道详情 : ${transport.routeSummary}")
                 transport.setSoTimeout(udpTimeoutMs)
+
+                if (normalizedConfig.remoteDns) {
+                    for (dnsHost in dnsHosts) {
+                        val dnsStart = System.currentTimeMillis()
+                        val resp = queryUdpByHost(transport, dnsHost, dnsPort, queryDomain, DnsPacketCodec.TYPE_A, udpTimeoutMs)
+                        if (resp != null) {
+                            val rtt = (System.currentTimeMillis() - dnsStart).coerceAtLeast(1L)
+                            val addrText = resp.addresses.joinToString { it.hostAddress ?: "?" }
+                                .ifEmpty { "(无 A 记录, rcode=${resp.rcode})" }
+                            log("✅ UDP 域名直传测试通过 ($dnsHost:$dnsPort, ${rtt}ms)")
+                            log("   $queryDomain -> $addrText")
+                            return ProbeResult(
+                                success = true,
+                                rttMs = rtt,
+                                badgeText = "UDP ${rtt}ms",
+                                detailText = "支持域名直传 · 已解析 ${resp.addresses.size} 条记录"
+                            )
+                        }
+                    }
+                    log("⚠️ 代理接受了 UDP ASSOCIATE，但 UDP 域名直传 (${dnsHosts.joinToString()}:$dnsPort) 未收到回包")
+                    log("   常见原因：代理不支持 SOCKS5 UDP 域名头 (ATYP=0x03) 或未开启 UDP 转发，可尝试关闭「向代理传递域名」")
+                    return ProbeResult(
+                        success = false,
+                        rttMs = null,
+                        badgeText = "域名直传失败",
+                        detailText = "未收到 UDP 域名回包，请确认代理支持 ATYP=0x03 或关闭域名直传"
+                    )
+                }
 
                 for (server in dnsServers) {
                     val dnsStart = System.currentTimeMillis()
@@ -364,6 +399,36 @@ object Socks5DnsResolver {
                 else -> "连接失败"
             }
             ProbeResult(false, null, shortBadge, rawMsg)
+        }
+    }
+
+    private fun queryUdpByHost(
+        transport: UdpTransport,
+        dnsHost: String,
+        dnsPort: Int,
+        domain: String,
+        qtype: Int,
+        timeoutMs: Int
+    ): DnsPacketCodec.DnsResponse? {
+        val txId = random.nextInt(0x10000)
+        val req = DnsPacketCodec.encodeQuery(domain, qtype, txId)
+        return try {
+            transport.sendToHost(req, req.size, dnsHost, dnsPort)
+            val buf = ByteArray(1500)
+            val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
+            while (System.nanoTime() < deadlineNs) {
+                val remainMs = ((deadlineNs - System.nanoTime()) / 1_000_000L).toInt()
+                if (remainMs <= 0) break
+                transport.setSoTimeout(remainMs.coerceAtLeast(1))
+                val recv = transport.receive(buf)
+                val parsed = DnsPacketCodec.parseResponse(buf, recv.length, txId)
+                if (parsed != null) return parsed
+            }
+            null
+        } catch (_: SocketTimeoutException) {
+            null
+        } catch (_: Throwable) {
+            null
         }
     }
 

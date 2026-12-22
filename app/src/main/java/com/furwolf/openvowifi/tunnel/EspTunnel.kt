@@ -147,7 +147,7 @@ class EspTunnel(
             return
         }
         val proxySuffix = if (live.transport.isProxied) ", 代理=${live.transport.routeSummary}" else ""
-        log("    ESP 底层参数: ePDG=${live.remoteAddr.hostAddress}:${live.remotePort}, nonEspMarker=${live.useNonEspMarkerForIke}, Child=${live.childKeys.suite}$proxySuffix")
+        log("    ESP 底层参数: ePDG=${live.remoteEndpointLabel}, nonEspMarker=${live.useNonEspMarkerForIke}, Child=${live.childKeys.suite}$proxySuffix")
 
         if (live.useNonEspMarkerForIke) {
             keepaliveThread = Thread({
@@ -490,7 +490,12 @@ class EspTunnel(
     private fun sendRawWire(bytes: ByteArray, reportSocketFailure: Boolean = true) {
         try {
             synchronized(wireSendLock) {
-                live.transport.send(bytes, bytes.size, live.remoteAddr, live.remotePort)
+                val host = live.remoteHost
+                if (host != null) {
+                    live.transport.sendToHost(bytes, bytes.size, host, live.remotePort)
+                } else {
+                    live.transport.send(bytes, bytes.size, live.remoteAddr, live.remotePort)
+                }
             }
         } catch (e: IOException) {
             if (reportSocketFailure && isFatalSocketError(e)) {

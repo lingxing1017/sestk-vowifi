@@ -123,6 +123,30 @@ class Socks5DnsResolverTest {
             assertEquals("SOCKS5-TCP-DNS", result.viaProtocol)
             assertEquals(listOf("178.250.99.1"), result.addresses.map { it.hostAddress })
         }
+
+        // 3) Remote DNS probe sends ATYP=DOMAINNAME to DNS host (e.g. one.one.one.one:53)
+        val seenProbeHosts = mutableListOf<Pair<String, Int>>()
+        Socks5UdpTransportTest.MockSocks5Server(
+            udpDomainHandler = { host, port, payload ->
+                seenProbeHosts.add(host to port)
+                if (port != 53) return@MockSocks5Server null
+                buildDnsResponse(payload, listOf(DnsRecord(DnsPacketCodec.TYPE_A, expectedIp)))
+            }
+        ).use { server ->
+            val cfg = Socks5ProxyConfig(enabled = true, host = "127.0.0.1", port = server.tcpPort, remoteDns = true)
+            val probeLogs = mutableListOf<String>()
+            val probe = Socks5DnsResolver.runConnectivityProbeDetailed(
+                config = cfg,
+                testDomain = domain,
+                dnsHosts = listOf("one.one.one.one"),
+                udpTimeoutMs = 1_000,
+                log = probeLogs::add
+            )
+            assertTrue(probe.success)
+            assertEquals(listOf("one.one.one.one" to 53), seenProbeHosts)
+            assertTrue(probe.detailText.contains("域名直传"))
+            assertTrue(probeLogs.any { it.contains("UDP 域名直传测试通过") })
+        }
     }
 
     private data class DnsRecord(val type: Int, val rdata: ByteArray)

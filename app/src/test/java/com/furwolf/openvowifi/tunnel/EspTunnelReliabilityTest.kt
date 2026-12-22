@@ -419,4 +419,47 @@ class EspTunnelReliabilityTest {
             }
         }
     }
+
+    @Test
+    fun espTunnelRelaysDomainAddressedPacketsWhenSocks5RemoteDnsEnabled() {
+        val epdgDomain = "epdg.epc.mnc020.mcc234.pub.3gppnetwork.org"
+        val observedDomains = LinkedBlockingQueue<Pair<String, Int>>()
+        val liveRef = java.util.concurrent.atomic.AtomicReference<com.furwolf.openvowifi.ike.IkeV2EpdgClient.LiveEpdgTunnel>()
+        val sipPayload = sip("via-socks5-domain")
+
+        Socks5UdpTransportTest.MockSocks5Server(
+            udpDomainHandler = { targetHost, targetPort, _ ->
+                observedDomains.add(targetHost to targetPort)
+                val currentLive = liveRef.get() ?: return@MockSocks5Server null
+                outerEsp(currentLive, ipv4(udp(sipPayload), 78), 1)
+            }
+        ).use { server ->
+            val transport = Socks5UdpTransport.connect(
+                Socks5ProxyConfig(
+                    enabled = true,
+                    host = "127.0.0.1",
+                    port = server.tcpPort,
+                    remoteDns = true
+                )
+            )
+            val live = live(
+                transport = transport,
+                remoteAddr = java.net.InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0)),
+                remoteHost = epdgDomain
+            )
+            liveRef.set(live)
+            val sipRx = LinkedBlockingQueue<ByteArray>()
+
+            EspTunnel(live) {}.use { tunnel ->
+                tunnel.onUdpReceived = { _, _, data, _ -> sipRx.add(data) }
+                tunnel.start()
+
+                tunnel.sendUdp(31000, 5060, "OPTIONS sip:ims.invalid SIP/2.0\r\n\r\n".toByteArray(), useInnerIpsec = false)
+                val (targetHost, targetPort) = observedDomains.nextFixture()
+                assertEquals(epdgDomain, targetHost)
+                assertEquals(4500, targetPort)
+                assertArrayEquals(sipPayload, sipRx.nextFixture())
+            }
+        }
+    }
 }
