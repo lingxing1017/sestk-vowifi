@@ -56,6 +56,12 @@ data class Socks5ProxyConfig(
     companion object {
         const val DEFAULT_PORT = 1080
 
+        data class EndpointParseResult(
+            val config: Socks5ProxyConfig? = null,
+            val extractedCredentials: Boolean = false,
+            val error: String? = null
+        )
+
         fun normalizeHost(raw: String): String {
             var s = raw.trim()
             if (s.startsWith("socks5h://", ignoreCase = true)) s = s.substring(10)
@@ -64,6 +70,85 @@ data class Socks5ProxyConfig(
                 s = s.substring(1, s.length - 1)
             }
             return s.trim()
+        }
+
+        /**
+         * 统一解析单行代理输入，兼容：
+         * - `socks5://[user[:pass]@]host[:port]` / `socks5h://...`
+         * - `host:port`（如 `192.168.31.90:7890`、`uk.proxy.com:10808`）
+         * - `[ipv6]:port`（如 `[::1]:7890`）
+         * - 纯主机或纯 IPv6（默认端口 1080）
+         */
+        fun parseEndpointInput(
+            raw: String,
+            username: String = "",
+            password: String = ""
+        ): EndpointParseResult {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) {
+                return EndpointParseResult(error = "请输入代理地址，例如 192.168.31.90:7890")
+            }
+            if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                return EndpointParseResult(error = "HTTP 代理不支持 UDP，请使用 SOCKS5 代理")
+            }
+
+            if (trimmed.startsWith("socks5://", ignoreCase = true) || trimmed.startsWith("socks5h://", ignoreCase = true)) {
+                val uriParsed = parseSocksUriOrNull(trimmed)
+                    ?: return EndpointParseResult(error = "SOCKS5 链接格式无效，示例 socks5://host:1080")
+                val hasUriCreds = uriParsed.hasAuth
+                val merged = uriParsed.copy(
+                    username = if (hasUriCreds) uriParsed.username else username,
+                    password = if (hasUriCreds) uriParsed.password else password
+                )
+                merged.validateError()?.let { return EndpointParseResult(error = it) }
+                return EndpointParseResult(config = merged, extractedCredentials = hasUriCreds)
+            }
+
+            if (trimmed.any { it.isWhitespace() || it == '/' || it == '@' }) {
+                return EndpointParseResult(error = "代理地址格式无效，请填 host:port 或 socks5:// 链接")
+            }
+
+            val parsedHost: String
+            val parsedPort: Int
+            if (trimmed.startsWith("[")) {
+                val close = trimmed.indexOf(']')
+                if (close <= 1) return EndpointParseResult(error = "IPv6 地址缺少闭合括号 ]")
+                parsedHost = trimmed.substring(1, close).trim()
+                val rest = trimmed.substring(close + 1)
+                parsedPort = when {
+                    rest.isEmpty() -> DEFAULT_PORT
+                    rest.startsWith(":") -> {
+                        val p = rest.substring(1).toIntOrNull()
+                            ?: return EndpointParseResult(error = "端口格式无效")
+                        p
+                    }
+                    else -> return EndpointParseResult(error = "IPv6 地址后仅可跟 :端口")
+                }
+            } else {
+                val firstColon = trimmed.indexOf(':')
+                val lastColon = trimmed.lastIndexOf(':')
+                if (firstColon >= 0 && firstColon == lastColon) {
+                    parsedHost = trimmed.substring(0, firstColon).trim()
+                    val portStr = trimmed.substring(firstColon + 1).trim()
+                    if (parsedHost.isEmpty()) return EndpointParseResult(error = "缺少代理主机或 IP")
+                    parsedPort = portStr.toIntOrNull()
+                        ?: return EndpointParseResult(error = "端口格式无效（需为 1~65535 数字）")
+                } else {
+                    // 纯域名、IPv4 或未加括号的 IPv6（含多个冒号）
+                    parsedHost = trimmed
+                    parsedPort = DEFAULT_PORT
+                }
+            }
+
+            val cfg = Socks5ProxyConfig(
+                enabled = true,
+                host = parsedHost,
+                port = parsedPort,
+                username = username,
+                password = password
+            )
+            cfg.validateError()?.let { return EndpointParseResult(error = it) }
+            return EndpointParseResult(config = cfg, extractedCredentials = false)
         }
 
         /**

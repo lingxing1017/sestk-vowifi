@@ -74,14 +74,16 @@ class Socks5DnsResolverTest {
             assertEquals(listOf("178.250.99.1"), result.addresses.map { it.hostAddress })
 
             val probeLogs = mutableListOf<String>()
-            val probeOk = Socks5DnsResolver.runConnectivityProbe(
+            val probeRes = Socks5DnsResolver.runConnectivityProbeDetailed(
                 config = cfg,
                 testDomain = domain,
                 dnsServers = listOf(InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1))),
                 udpTimeoutMs = 1_000,
                 log = probeLogs::add
             )
-            assertTrue(probeOk)
+            assertTrue(probeRes.success)
+            assertNotNull(probeRes.rttMs)
+            assertTrue(probeRes.badgeText.startsWith("UDP "))
             assertTrue(probeLogs.any { it.contains("178.250.99.1") })
         }
 

@@ -276,6 +276,13 @@ object Socks5DnsResolver {
         return ResolveResult(emptyList(), "none", relaySummary)
     }
 
+    data class ProbeResult(
+        val success: Boolean,
+        val rttMs: Long? = null,
+        val badgeText: String,
+        val detailText: String
+    )
+
     /**
      * 独立诊断：验证 SOCKS5 TCP 握手、认证、UDP ASSOCIATE 以及实际 UDP 转发回包。
      */
@@ -286,12 +293,28 @@ object Socks5DnsResolver {
         dnsPort: Int = 53,
         udpTimeoutMs: Int = 3_000,
         log: (String) -> Unit
-    ): Boolean {
+    ): Boolean = runConnectivityProbeDetailed(
+        config = config,
+        testDomain = testDomain,
+        dnsServers = dnsServers,
+        dnsPort = dnsPort,
+        udpTimeoutMs = udpTimeoutMs,
+        log = log
+    ).success
+
+    fun runConnectivityProbeDetailed(
+        config: Socks5ProxyConfig,
+        testDomain: String = "one.one.one.one",
+        dnsServers: List<InetAddress> = DEFAULT_DNS_SERVERS,
+        dnsPort: Int = 53,
+        udpTimeoutMs: Int = 3_000,
+        log: (String) -> Unit
+    ): ProbeResult {
         val normalizedConfig = config.copy(enabled = true)
         val validationError = normalizedConfig.validateError()
         if (validationError != null) {
             log("❌ $validationError")
-            return false
+            return ProbeResult(false, null, "参数无效", validationError)
         }
         val queryDomain = testDomain.trim().ifBlank { "one.one.one.one" }
         log("══ SOCKS5 UDP 代理连通性测试 ══")
@@ -309,21 +332,38 @@ object Socks5DnsResolver {
                     val dnsStart = System.currentTimeMillis()
                     val resp = queryUdp(transport, server, dnsPort, queryDomain, DnsPacketCodec.TYPE_A, udpTimeoutMs)
                     if (resp != null) {
-                        val rtt = System.currentTimeMillis() - dnsStart
+                        val rtt = (System.currentTimeMillis() - dnsStart).coerceAtLeast(1L)
                         val addrText = resp.addresses.joinToString { it.hostAddress ?: "?" }
                             .ifEmpty { "(无 A 记录, rcode=${resp.rcode})" }
                         log("✅ UDP 转发测试通过 (${server.hostAddress}:$dnsPort, ${rtt}ms)")
                         log("   $queryDomain -> $addrText")
-                        return true
+                        return ProbeResult(
+                            success = true,
+                            rttMs = rtt,
+                            badgeText = "UDP ${rtt}ms",
+                            detailText = "代理可用 · 已解析 ${resp.addresses.size} 条记录"
+                        )
                     }
                 }
                 log("⚠️ 代理接受了 UDP ASSOCIATE，但 UDP DNS (${dnsServers.joinToString { it.hostAddress ?: "?" }}:$dnsPort) 未收到回包")
                 log("   常见原因：代理节点未开启 UDP 转发，或代理上游拦截了 UDP 53；仍可点「测试 ePDG」直接验证 UDP 500/4500")
-                false
+                ProbeResult(
+                    success = false,
+                    rttMs = null,
+                    badgeText = "UDP 无回包",
+                    detailText = "已关联但未收到 UDP 回包，请确认节点开启 UDP"
+                )
             }
         } catch (e: Throwable) {
-            log("❌ SOCKS5 代理测试失败: ${e.message ?: e.javaClass.simpleName}")
-            false
+            val rawMsg = e.message ?: e.javaClass.simpleName
+            log("❌ SOCKS5 代理测试失败: $rawMsg")
+            val shortBadge = when {
+                rawMsg.contains("认证") -> "认证失败"
+                rawMsg.contains("0x07") || rawMsg.contains("UDP ASSOCIATE") -> "不支持 UDP"
+                rawMsg.contains("Timeout", ignoreCase = true) || rawMsg.contains("timed out", ignoreCase = true) -> "连接超时"
+                else -> "连接失败"
+            }
+            ProbeResult(false, null, shortBadge, rawMsg)
         }
     }
 

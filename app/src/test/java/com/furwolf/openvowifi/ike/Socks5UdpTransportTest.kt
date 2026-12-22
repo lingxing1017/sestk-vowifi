@@ -52,6 +52,40 @@ class Socks5UdpTransportTest {
     }
 
     @Test
+    fun mergedEndpointParserHandlesHostPortIpv6AndSocksUri() {
+        val hp = Socks5ProxyConfig.parseEndpointInput("192.168.31.90:7890")
+        assertNull(hp.error)
+        assertEquals("192.168.31.90", hp.config?.cleanHost)
+        assertEquals(7890, hp.config?.port)
+        assertFalse(hp.extractedCredentials)
+
+        val bare = Socks5ProxyConfig.parseEndpointInput("uk.proxy.example", username = "u", password = "p")
+        assertNull(bare.error)
+        assertEquals("uk.proxy.example", bare.config?.cleanHost)
+        assertEquals(1080, bare.config?.port)
+        assertEquals("u", bare.config?.username)
+        assertEquals("p", bare.config?.password)
+
+        val v6 = Socks5ProxyConfig.parseEndpointInput("[2001:db8::1]:10808")
+        assertNull(v6.error)
+        assertEquals("2001:db8::1", v6.config?.cleanHost)
+        assertEquals(10808, v6.config?.port)
+
+        val uri = Socks5ProxyConfig.parseEndpointInput("socks5://alice:sec@gb.example:9000")
+        assertNull(uri.error)
+        assertTrue(uri.extractedCredentials)
+        assertEquals("gb.example", uri.config?.cleanHost)
+        assertEquals(9000, uri.config?.port)
+        assertEquals("alice", uri.config?.username)
+        assertEquals("sec", uri.config?.password)
+
+        assertNotNull(Socks5ProxyConfig.parseEndpointInput("http://127.0.0.1:7890").error)
+        assertNotNull(Socks5ProxyConfig.parseEndpointInput("127.0.0.1:99999").error)
+        assertNotNull(Socks5ProxyConfig.parseEndpointInput(":7890").error)
+        assertNotNull(Socks5ProxyConfig.parseEndpointInput("").error)
+    }
+
+    @Test
     fun udpCodecRoundTripsIpv4Ipv6AndDropsFragmentedOrTruncated() {
         val v4 = InetAddress.getByAddress(byteArrayOf(178.toByte(), 250.toByte(), 1, 2))
         val payload = byteArrayOf(1, 2, 3, 4, 5)
