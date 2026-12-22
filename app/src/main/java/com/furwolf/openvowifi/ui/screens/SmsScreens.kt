@@ -1,8 +1,16 @@
 package com.furwolf.openvowifi.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.view.HapticFeedbackConstants
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,64 +18,67 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MarkChatRead
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +87,10 @@ import com.furwolf.openvowifi.data.ConversationSummary
 import com.furwolf.openvowifi.data.SmsMessageEntity
 import com.furwolf.openvowifi.data.SmsRepository
 import com.furwolf.openvowifi.ims.Sms3gppCodec
+import com.furwolf.openvowifi.ui.theme.GlassCard
+import com.furwolf.openvowifi.ui.theme.GlassDialog
+import com.furwolf.openvowifi.ui.theme.GlassSheet
+import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -89,212 +104,248 @@ private fun formatSmsTime(tsMs: Long): String {
     return if (fmtDay.format(d) == fmtDay.format(Date())) fmtToday.format(d) else fmtOther.format(d)
 }
 
+internal object SmsPeerMatcher {
+    fun normalizeKey(raw: String): String =
+        raw.trim().replace(Regex("[\\s\\-()]"), "").lowercase(Locale.ROOT)
+
+    fun findMatchingPeer(raw: String, existingPeers: Iterable<String>): String? {
+        val target = normalizeKey(raw)
+        if (target.isEmpty()) return null
+        return existingPeers.firstOrNull { normalizeKey(it) == target }
+    }
+}
+
+@Composable
+private fun PeerAvatar(
+    peer: String,
+    highlighted: Boolean,
+    sizeDp: Int = 44
+) {
+    val glass = LiquidGlassTheme.colors
+    val bg = if (highlighted) glass.accentSoft else glass.skySoft
+    val fg = if (highlighted) glass.accent else glass.sky
+    val letter = remember(peer) { peer.firstOrNull { it.isLetter() }?.uppercaseChar() }
+    val shortDigit = remember(peer) {
+        if (letter == null && peer.isNotEmpty() && peer.length <= 6 && peer.all { it.isDigit() }) {
+            peer.first()
+        } else {
+            null
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(bg)
+    ) {
+        when {
+            letter != null -> Text(
+                text = letter.toString(),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = fg
+            )
+            shortDigit != null -> Text(
+                text = shortDigit.toString(),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = fg
+            )
+            else -> Icon(
+                imageVector = Icons.Rounded.Person,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size((sizeDp * 0.48f).dp)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SmsInboxScreen(
     conversations: List<ConversationSummary>,
     isOnline: Boolean,
     onOpenChat: (String) -> Unit,
-    onDeleteConversation: (String) -> Unit
+    onDeleteConversation: (String) -> Unit,
+    onCopyText: (String, String) -> Unit
 ) {
-    var showNewDialog by remember { mutableStateOf(false) }
+    val glass = LiquidGlassTheme.colors
     var pendingDeletePeer by remember { mutableStateOf<String?>(null) }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (conversations.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(32.dp),
+                    .padding(start = 32.dp, end = 32.dp, bottom = 120.dp + navBottom),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
+                GlassCard(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                    modifier = Modifier.size(72.dp)
+                    modifier = Modifier.size(68.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.MarkChatRead,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(34.dp)
+                            tint = glass.accent,
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 Text(
                     text = "暂无本地短信",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = glass.fg
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = if (isOnline) {
                         "VoWiFi 已在线，收到新短信将自动弹出通知并显示在此处"
                     } else {
-                        "点击右上角「上线」建立 VoWiFi 连接，即可在后台持续收发短信"
+                        "点击右上角状态胶囊建立 VoWiFi 连接，即可在后台持续收发短信"
                     },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = glass.muted,
                     textAlign = TextAlign.Center
                 )
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 4.dp,
+                    bottom = 164.dp + navBottom
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(conversations, key = { it.peer }) { conv ->
-                    ConversationCard(
+                    ConversationGlassCard(
                         conv = conv,
                         onClick = { onOpenChat(conv.peer) },
-                        onLongClick = { pendingDeletePeer = conv.peer }
+                        onLongClick = { pendingDeletePeer = conv.peer },
+                        onCopyOtp = { otp -> onCopyText("验证码", otp) }
                     )
                 }
             }
         }
-
-        FloatingActionButton(
-            onClick = { showNewDialog = true },
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            shape = CircleShape,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 20.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "新建短信"
-            )
-        }
-    }
-
-    if (showNewDialog) {
-        var recipient by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showNewDialog = false },
-            title = { Text("新建短信") },
-            text = {
-                OutlinedTextField(
-                    value = recipient,
-                    onValueChange = { recipient = it },
-                    label = { Text("收件人号码") },
-                    placeholder = { Text("如 +44... / +86...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val cleaned = recipient.trim()
-                        if (cleaned.isNotEmpty()) {
-                            showNewDialog = false
-                            onOpenChat(cleaned)
-                        }
-                    }
-                ) { Text("确定") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewDialog = false }) { Text("取消") }
-            }
-        )
     }
 
     pendingDeletePeer?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeletePeer = null },
-            title = { Text("删除会话") },
-            text = { Text("确定删除与 $target 的全部本地短信记录吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteConversation(target)
-                        pendingDeletePeer = null
-                    }
-                ) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
+        GlassDialog(onDismissRequest = { pendingDeletePeer = null }) {
+            Text(
+                text = "删除会话",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = glass.fg
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "确定删除与 $target 的全部本地短信记录吗？",
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = glass.muted
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { pendingDeletePeer = null }) {
+                    Text("取消", color = glass.muted, fontWeight = FontWeight.SemiBold)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeletePeer = null }) { Text("取消") }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(glass.danger)
+                        .clickable {
+                            onDeleteConversation(target)
+                            pendingDeletePeer = null
+                        }
+                        .padding(horizontal = 18.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = "删除",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
             }
-        )
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ConversationCard(
+private fun ConversationGlassCard(
     conv: ConversationSummary,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onCopyOtp: (String) -> Unit
 ) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
+    val glass = LiquidGlassTheme.colors
+    val view = LocalView.current
+    val otp = remember(conv.peer, conv.lastBody, conv.lastIsOutgoing) {
+        if (!conv.lastIsOutgoing) Sms3gppCodec.extractOtpCode(conv.lastBody) else null
+    }
+
+    GlassCard(
+        shape = RoundedCornerShape(22.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(22.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 头像圆圈
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    val firstChar = conv.peer.firstOrNull { it.isLetter() }
-                    if (firstChar != null) {
-                        Text(
-                            text = firstChar.uppercase(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.width(12.dp))
+            PeerAvatar(
+                peer = conv.peer,
+                highlighted = conv.unreadCount > 0,
+                sizeDp = 44
+            )
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = conv.peer,
-                        style = MaterialTheme.typography.titleSmall,
+                        fontSize = 14.5.sp,
                         fontWeight = if (conv.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
+                        color = glass.fg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = formatSmsTime(conv.lastTimestampMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (conv.unreadCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontSize = 11.5.sp,
+                        color = if (conv.unreadCount > 0) glass.accent else glass.muted
                     )
                 }
 
@@ -302,30 +353,54 @@ private fun ConversationCard(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val prefix = if (conv.lastIsOutgoing) "我: " else ""
                     Text(
                         text = prefix + conv.lastBody.replace("\n", " "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (conv.unreadCount > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        color = if (conv.unreadCount > 0) glass.fg.copy(alpha = 0.86f) else glass.muted,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (conv.unreadCount > 0) {
-                        Spacer(Modifier.width(8.dp))
+
+                    if (!otp.isNullOrBlank()) {
+                        // 列表级一键复制验证码胶囊
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.error)
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                .clip(CircleShape)
+                                .background(glass.accentSoft)
+                                .clickable {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onCopyOtp(otp)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = otp,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = glass.accent,
+                                maxLines = 1
+                            )
+                        }
+                    } else if (conv.unreadCount > 0) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(glass.danger)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = if (conv.unreadCount > 99) "99+" else conv.unreadCount.toString(),
-                                color = MaterialTheme.colorScheme.onError,
-                                fontSize = 11.sp,
+                                color = Color.White,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -336,202 +411,443 @@ private fun ConversationCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+/**
+ * 统一底部上浮液态玻璃面板（新建短信 Compose 与已有会话 Chat 共用同一面板）：
+ * - 从底部平滑滑出，最高覆盖至首条短信顶端（顶部大标题与状态胶囊全程露出且可交互）
+ * - 新建模式无「最近联系过」列表、无冗余状态条；输入已联系过的号码时实时呈现其历史对话气泡
+ * - 对话模式顶栏仅保留：头像 + 联系人名（点按复制）+ 回拨 + 关闭
+ */
 @Composable
-fun SmsChatScreen(
-    peer: String,
-    messages: List<SmsMessageEntity>,
+fun SmsFloatingSheet(
+    composeMode: Boolean,
+    chatPeer: String?,
+    chatMessages: List<SmsMessageEntity>,
+    composeMatchedPeer: String?,
+    composeMatchedMessages: List<SmsMessageEntity>,
     isOnline: Boolean,
-    consumeStatusBarInset: Boolean = true,
-    onBack: () -> Unit,
-    onSendSms: (String) -> Unit,
-    onCallPeer: () -> Unit,
-    onDeleteConversation: () -> Unit,
-    onCopyText: (String, String) -> Unit
+    onLookupComposeRecipient: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSendSms: (peer: String, text: String) -> Boolean,
+    onCallPeer: (String) -> Unit,
+    onCopyText: (String, String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    var draft by remember { mutableStateOf("") }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    // 进入聊天页时直接定位到最后一条消息，避免从顶部闪滑到底部
+    val glass = LiquidGlassTheme.colors
+    val context = LocalContext.current
+    val view = LocalView.current
+
+    var recipientInput by rememberSaveable(composeMode) { mutableStateOf("") }
+    var draft by rememberSaveable(composeMode, chatPeer) { mutableStateOf("") }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+    val recipientFocus = remember { FocusRequester() }
+    val draftFocus = remember { FocusRequester() }
+
+    LaunchedEffect(composeMode) {
+        dragOffsetY = 0f
+        if (composeMode) {
+            onLookupComposeRecipient(recipientInput)
+            runCatching { recipientFocus.requestFocus() }
+        }
+    }
+
+    val displayedMessages = if (composeMode) {
+        if (composeMatchedPeer != null) composeMatchedMessages else emptyList()
+    } else {
+        chatMessages
+    }
+    val activePeerForCall = if (composeMode) composeMatchedPeer else chatPeer
     val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = (messages.size - 1).coerceAtLeast(0)
+        initialFirstVisibleItemIndex = (displayedMessages.size - 1).coerceAtLeast(0)
     )
-    var prevCount by remember(peer) { mutableIntStateOf(messages.size) }
+    var prevCount by remember(composeMode, chatPeer, composeMatchedPeer) {
+        mutableIntStateOf(displayedMessages.size)
+    }
 
-    LaunchedEffect(peer) {
-        if (messages.isNotEmpty()) {
-            listState.scrollToItem(messages.size - 1)
+    LaunchedEffect(composeMode, chatPeer, composeMatchedPeer) {
+        if (displayedMessages.isNotEmpty()) {
+            listState.scrollToItem(displayedMessages.size - 1)
+        }
+        prevCount = displayedMessages.size
+    }
+
+    LaunchedEffect(displayedMessages.size) {
+        if (displayedMessages.size > prevCount && displayedMessages.isNotEmpty()) {
+            listState.animateScrollToItem(displayedMessages.size - 1)
+        }
+        prevCount = displayedMessages.size
+    }
+
+    fun pasteRecipientFromClipboard() {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+            return
+        }
+        recipientInput = text
+        onLookupComposeRecipient(text)
+        runCatching { draftFocus.requestFocus() }
+    }
+
+    fun submitMessage() {
+        val body = draft.trim()
+        val targetPeer = if (composeMode) recipientInput.trim() else chatPeer.orEmpty().trim()
+        if (targetPeer.isEmpty()) {
+            Toast.makeText(context, "请先输入收件人号码", Toast.LENGTH_SHORT).show()
+            runCatching { recipientFocus.requestFocus() }
+            return
+        }
+        if (body.isEmpty()) return
+        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        if (onSendSms(targetPeer, body)) {
+            draft = ""
+            if (composeMode) {
+                recipientInput = ""
+            }
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.size > prevCount && messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
-        }
-        prevCount = messages.size
-    }
-
-    Column(
-        modifier = Modifier
+    GlassSheet(
+        cornerRadius = 30.dp,
+        fillMaxHeight = true,
+        modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .imePadding()
+            .graphicsLayer {
+                translationY = dragOffsetY.coerceAtLeast(0f)
+            }
     ) {
-        TopAppBar(
-            windowInsets = if (consumeStatusBarInset) TopAppBarDefaults.windowInsets else WindowInsets(0),
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
-                }
-            },
-            title = {
-                Column(modifier = Modifier.combinedClickable(onClick = { onCopyText("号码", peer) })) {
-                    Text(
-                        text = peer,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (isOnline) "VoWiFi 短信已就绪 · 点击号码可复制" else "离线模式 · 仅查看本地记录",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+        // 顶部拖拽把手（点按或下滑收起面板）
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount ->
+                            dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
+                        },
+                        onDragEnd = {
+                            if (dragOffsetY > 120f) {
+                                dragOffsetY = 0f
+                                onDismiss()
+                            } else {
+                                dragOffsetY = 0f
+                            }
+                        },
+                        onDragCancel = { dragOffsetY = 0f }
                     )
                 }
-            },
-            actions = {
-                IconButton(onClick = onCallPeer) {
+                .clickable(onClick = onDismiss)
+                .padding(top = 10.dp, bottom = 8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(glass.muted.copy(alpha = 0.38f))
+            )
+        }
+
+        // 面板顶栏
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (composeMode) {
+                Text(
+                    text = "新信息",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = glass.fg,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                val peerName = chatPeer.orEmpty()
+                PeerAvatar(peer = peerName, highlighted = true, sizeDp = 40)
+                Text(
+                    text = peerName,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = glass.fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onCopyText("号码", peerName) }
+                        .padding(vertical = 4.dp)
+                )
+            }
+
+            if (!activePeerForCall.isNullOrBlank()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(glass.accentSoft)
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onCallPeer(activePeerForCall)
+                        }
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Call,
                         contentDescription = "回拨电话",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(onClick = { showDeleteConfirm = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "删除会话",
-                        tint = MaterialTheme.colorScheme.error
+                        tint = glass.accent,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
-        )
 
-        if (messages.isEmpty()) {
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(glass.keyBg)
+                    .border(BorderStroke(1.dp, glass.rimTop), CircleShape)
+                    .clickable(onClick = onDismiss)
             ) {
-                Text(
-                    text = "与 $peer 还没有短信记录\n在下方输入内容即可发送",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "关闭",
+                    tint = glass.muted,
+                    modifier = Modifier.size(18.dp)
                 )
-            }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(messages, key = { it.id }) { msg ->
-                    ChatBubbleItem(msg = msg, onCopyText = onCopyText)
-                }
             }
         }
 
-        // 底部现代药丸输入栏
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 3.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
+        // 收件人液态玻璃输入栏（仅新建模式显示；无最近联系人列表，无冗余状态条）
+        if (composeMode) {
+            GlassCard(
+                shape = RoundedCornerShape(20.dp),
+                containerColor = glass.glassInput,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom
+                    .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
             ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = { Text("输入短信（支持中英文与长短信）", fontSize = 14.sp) },
-                    shape = RoundedCornerShape(24.dp),
-                    maxLines = 4,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        unfocusedBorderColor = Color.Transparent
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                FilledIconButton(
-                    onClick = {
-                        val text = draft
-                        if (text.isNotBlank()) {
-                            onSendSms(text)
-                            if (isOnline) draft = ""
-                        }
-                    },
-                    enabled = draft.isNotBlank(),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier.size(48.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "发送")
+                    Text(
+                        text = "收件人",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = glass.muted
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (recipientInput.isEmpty()) {
+                            Text(
+                                text = "输入号码（如 +44… / 65075）",
+                                fontSize = 14.sp,
+                                color = glass.muted.copy(alpha = 0.65f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = recipientInput,
+                            onValueChange = { next ->
+                                recipientInput = next
+                                onLookupComposeRecipient(next)
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = glass.fg,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            cursorBrush = SolidColor(glass.accent),
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Next,
+                                autoCorrectEnabled = false
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { runCatching { draftFocus.requestFocus() } }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(recipientFocus)
+                        )
+                    }
+                    if (recipientInput.isNotEmpty()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(glass.rimSubtle)
+                                .clickable {
+                                    recipientInput = ""
+                                    onLookupComposeRecipient("")
+                                }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "清空收件人",
+                                tint = glass.muted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    } else {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(glass.accentSoft)
+                                .clickable(onClick = ::pasteRecipientFromClipboard)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "粘贴",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = glass.accent
+                            )
+                        }
+                    }
                 }
             }
         }
-    }
 
-    if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("删除会话") },
-            text = { Text("确定删除与 $peer 的全部本地短信记录吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirm = false
-                        onDeleteConversation()
+        // 消息气泡区域（新建未命中历史时保持清爽空白；命中历史或对话模式直接显示对话气泡）
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            if (displayedMessages.isEmpty()) {
+                if (!composeMode && !chatPeer.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "与 $chatPeer 还没有短信记录\n在下方输入内容即可发送",
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            color = glass.muted,
+                            textAlign = TextAlign.Center
+                        )
                     }
-                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(displayedMessages, key = { it.id }) { msg ->
+                        LiquidChatBubble(msg = msg, onCopyText = onCopyText)
+                    }
+                }
             }
-        )
+        }
+
+        // 底部悬浮液态玻璃输入条（合并 IME 与导航栏 Insets，键盘弹出时零双倍留白）
+        val canSend = draft.isNotBlank() && (!composeMode || recipientInput.isNotBlank())
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(glass.glassInput)
+                    .border(BorderStroke(1.dp, glass.rimTop), RoundedCornerShape(24.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                if (draft.isEmpty()) {
+                    Text(
+                        text = if (isOnline) "输入短信" else "输入短信（需先上线发送）",
+                        fontSize = 13.5.sp,
+                        color = glass.muted.copy(alpha = 0.68f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    maxLines = 4,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = glass.fg,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
+                    ),
+                    cursorBrush = SolidColor(glass.accent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(draftFocus)
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .alpha(if (canSend) 1f else 0.42f)
+                    .shadow(
+                        elevation = if (canSend) 10.dp else 0.dp,
+                        shape = CircleShape,
+                        ambientColor = glass.accent.copy(alpha = 0.42f),
+                        spotColor = glass.accent.copy(alpha = 0.42f)
+                    )
+                    .clip(CircleShape)
+                    .background(glass.accent)
+                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)), CircleShape)
+                    .clickable(enabled = canSend, onClick = ::submitMessage)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = "发送",
+                    tint = glass.onAccent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatBubbleItem(
+private fun LiquidChatBubble(
     msg: SmsMessageEntity,
     onCopyText: (String, String) -> Unit
 ) {
+    val glass = LiquidGlassTheme.colors
+    val view = LocalView.current
     val isOut = msg.isOutgoing
     val bubbleShape = if (isOut) {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 4.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+        RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
     } else {
-        RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+        RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
     }
-    val bubbleBg = if (isOut) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
-    val bubbleText = if (isOut) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    val otp = remember(msg.id, msg.body) {
+    val otp = remember(msg.id, msg.body, isOut) {
         if (!isOut) Sms3gppCodec.extractOtpCode(msg.body) else null
     }
 
@@ -539,50 +855,85 @@ private fun ChatBubbleItem(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isOut) Alignment.End else Alignment.Start
     ) {
-        Surface(
-            shape = bubbleShape,
-            color = bubbleBg,
-            tonalElevation = if (isOut) 0.dp else 1.dp,
-            shadowElevation = 0.5.dp,
-            modifier = Modifier
-                .widthIn(max = 296.dp)
-                .clip(bubbleShape)
-                .combinedClickable(
-                    onClick = { onCopyText("短信正文", msg.body) },
-                    onLongClick = { onCopyText("短信正文", msg.body) }
-                )
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+        if (isOut) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 296.dp)
+                    .shadow(
+                        elevation = 8.dp,
+                        shape = bubbleShape,
+                        ambientColor = glass.accent.copy(alpha = if (glass.isDark) 0.25f else 0.30f),
+                        spotColor = glass.accent.copy(alpha = if (glass.isDark) 0.25f else 0.30f)
+                    )
+                    .clip(bubbleShape)
+                    .background(glass.accent)
+                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)), bubbleShape)
+                    .combinedClickable(
+                        onClick = { onCopyText("短信正文", msg.body) },
+                        onLongClick = { onCopyText("短信正文", msg.body) }
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
                 Text(
                     text = msg.body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = bubbleText,
-                    lineHeight = 20.sp
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    color = glass.onAccent
                 )
-                if (!otp.isNullOrBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    AssistChip(
-                        onClick = { onCopyText("验证码", otp) },
-                        label = { Text("复制验证码 $otp", fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = {
+            }
+        } else {
+            GlassCard(
+                shape = bubbleShape,
+                containerColor = glass.glassCard,
+                modifier = Modifier
+                    .widthIn(max = 296.dp)
+                    .clip(bubbleShape)
+                    .combinedClickable(
+                        onClick = { onCopyText("短信正文", msg.body) },
+                        onLongClick = { onCopyText("短信正文", msg.body) }
+                    )
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(
+                        text = msg.body,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                        color = glass.fg
+                    )
+                    if (!otp.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(glass.accentSoft)
+                                .clickable {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onCopyText("验证码", otp)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.ContentCopy,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                                tint = glass.accent,
+                                modifier = Modifier.size(14.dp)
                             )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            leadingIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        ),
-                        border = null
-                    )
+                            Text(
+                                text = "复制验证码 $otp",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = glass.accent
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(4.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -590,30 +941,29 @@ private fun ChatBubbleItem(
         ) {
             Text(
                 text = formatSmsTime(msg.timestampMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                fontSize = 11.sp,
+                color = glass.muted
             )
             if (isOut) {
                 Spacer(Modifier.width(5.dp))
                 val (icon, label, tint) = when (msg.status) {
-                    SmsRepository.STATUS_SENDING -> Triple(Icons.Rounded.Schedule, "发送中", MaterialTheme.colorScheme.onSurfaceVariant)
-                    SmsRepository.STATUS_ACCEPTED -> Triple(Icons.Rounded.Check, "已提交", MaterialTheme.colorScheme.onSurfaceVariant)
-                    SmsRepository.STATUS_DELIVERED -> Triple(
-                        Icons.Rounded.CheckCircleOutline, "短信中心已确认", MaterialTheme.colorScheme.primary
-                    )
-                    SmsRepository.STATUS_FAILED -> Triple(Icons.Rounded.ErrorOutline, "发送失败", MaterialTheme.colorScheme.error)
-                    else -> Triple(Icons.Rounded.Check, msg.status, MaterialTheme.colorScheme.onSurfaceVariant)
+                    SmsRepository.STATUS_SENDING -> Triple(Icons.Rounded.Schedule, "发送中", glass.muted)
+                    SmsRepository.STATUS_ACCEPTED -> Triple(Icons.Rounded.Check, "已提交", glass.muted)
+                    SmsRepository.STATUS_DELIVERED -> Triple(Icons.Rounded.CheckCircleOutline, "短信中心已确认", glass.accent)
+                    SmsRepository.STATUS_FAILED -> Triple(Icons.Rounded.ErrorOutline, "发送失败", glass.danger)
+                    else -> Triple(Icons.Rounded.Check, msg.status, glass.muted)
                 }
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
                     tint = tint,
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(12.dp)
                 )
                 Spacer(Modifier.width(2.dp))
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
                     color = tint
                 )
             }

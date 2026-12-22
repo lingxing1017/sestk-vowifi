@@ -3,12 +3,11 @@ package com.furwolf.openvowifi.ui.screens
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,6 +33,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +53,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -69,6 +74,7 @@ import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
 import com.furwolf.openvowifi.ui.components.LiquidGlassDock
+import com.furwolf.openvowifi.ui.components.LiquidGlassFab
 import com.furwolf.openvowifi.ui.theme.GlassPill
 import com.furwolf.openvowifi.ui.theme.LiquidGlassBackdrop
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
@@ -101,6 +107,9 @@ data class OpenVoWiFiUiState(
     val learnedSmsc: String? = null,
     val currentTab: Int = 0,
     val activeChatPeer: String? = null,
+    val smsComposeOpen: Boolean = false,
+    val composeMatchedPeer: String? = null,
+    val composeMatchedMessages: List<SmsMessageEntity> = emptyList(),
     val conversations: List<ConversationSummary> = emptyList(),
     val chatMessages: List<SmsMessageEntity> = emptyList(),
     val totalUnread: Int = 0,
@@ -127,8 +136,10 @@ interface OpenVoWiFiActions {
     fun onSelectTab(tab: Int)
     fun onToggleOnline(renderedState: VoWiFiForegroundService.ConnState)
     fun onOpenChat(peer: String)
+    fun onOpenComposeSms()
+    fun onLookupComposeRecipient(rawRecipient: String)
     fun onCloseChat()
-    fun onSendSms(peer: String, text: String)
+    fun onSendSms(peer: String, text: String): Boolean
     fun onDeleteConversation(peer: String)
     fun onPlaceCall(destNumber: String)
     fun onDeleteCallLog(id: Long)
@@ -162,53 +173,92 @@ fun OpenVoWiFiApp(
     actions: OpenVoWiFiActions
 ) {
     val backdropState = rememberGlassBackdropState()
-    val inChatDetail = state.currentTab == 0 && state.activeChatPeer != null
+    val density = LocalDensity.current
+    val view = LocalView.current
+
+    val smsSheetVisible = state.currentTab == 0 && (state.smsComposeOpen || state.activeChatPeer != null)
     val hasActiveCall = state.activeCall != null && state.activeCall.state != ImsSipClient.CallState.IDLE
     val showMiniCallBanner = hasActiveCall && state.callMinimized
     val showFullCallOverlay = hasActiveCall && !state.callMinimized
 
-    // 保留最近一次打开的联系人名，确保聊天页滑出动画期间不闪空
+    // 精确测量顶部栏（状态栏 + 迷你通话条 + 大标题与状态胶囊）高度，确保短信上浮面板精准覆盖至首条短信顶端
+    var topHeaderHeightPx by remember { mutableIntStateOf(0) }
+
+    // 保留最近一次面板模式与联系人，确保向下滑出动画期间不闪空
+    var lastSheetCompose by remember { mutableStateOf(state.smsComposeOpen) }
     var lastChatPeer by remember { mutableStateOf(state.activeChatPeer) }
-    if (state.activeChatPeer != null) lastChatPeer = state.activeChatPeer
+    if (smsSheetVisible) {
+        lastSheetCompose = state.smsComposeOpen
+        if (state.activeChatPeer != null) lastChatPeer = state.activeChatPeer
+    }
+
+    val inboxDepthScale by animateFloatAsState(
+        targetValue = if (smsSheetVisible) 0.975f else 1f,
+        animationSpec = tween(220),
+        label = "inboxDepthScale"
+    )
+    val inboxDepthAlpha by animateFloatAsState(
+        targetValue = if (smsSheetVisible) 0.68f else 1f,
+        animationSpec = tween(220),
+        label = "inboxDepthAlpha"
+    )
 
     CompositionLocalProvider(LocalGlassBackdrop provides backdropState) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 底层：极光环境画布 + 轻透顶栏 + 各页内容（录入 Backdrop GraphicsLayer 供悬浮底栏与抽屉实时模糊）
+            // 底层：极光环境画布 + 轻透顶栏 + 各页内容（录入 Backdrop GraphicsLayer 供悬浮底栏与上浮面板实时模糊）
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .glassBackdropSource(backdropState)
             ) {
                 LiquidGlassBackdrop(connState = state.connState) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-                            )
-                    ) {
-                        if (showMiniCallBanner) {
-                            MiniCallBanner(
-                                call = state.activeCall,
-                                addStatusBarPadding = false,
-                                onExpand = { actions.onMinimizeCall(false) }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // 顶部常驻区（即便拉起短信上浮面板也保持露出且可交互）
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onSizeChanged { topHeaderHeightPx = it.height }
+                                .windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                                )
+                        ) {
+                            if (showMiniCallBanner) {
+                                MiniCallBanner(
+                                    call = state.activeCall,
+                                    addStatusBarPadding = false,
+                                    onExpand = { actions.onMinimizeCall(false) }
+                                )
+                            }
+
+                            LiquidGlassTopBar(
+                                currentTab = state.currentTab,
+                                connState = state.connState,
+                                statusText = state.statusText,
+                                phoneLabel = state.phoneLabel,
+                                onToggleOnline = { actions.onToggleOnline(state.connState) },
+                                onTitleClick = if (smsSheetVisible) actions::onCloseChat else null
                             )
                         }
 
-                        LiquidGlassTopBar(
-                            currentTab = state.currentTab,
-                            connState = state.connState,
-                            statusText = state.statusText,
-                            phoneLabel = state.phoneLabel,
-                            onToggleOnline = { actions.onToggleOnline(state.connState) }
-                        )
-
+                        // 主内容区（Tab 0 已流式透出至悬浮底栏后方，其余 Tab 随后续 Commit 逐步切入流式铺底）
+                        val legacyBottomMod = if (state.currentTab == 0) {
+                            Modifier
+                        } else {
+                            Modifier
+                                .navigationBarsPadding()
+                                .padding(bottom = 86.dp)
+                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(bottom = 86.dp)
+                                .then(legacyBottomMod)
+                                .graphicsLayer {
+                                    transformOrigin = TransformOrigin(0.5f, 0f)
+                                    scaleX = inboxDepthScale
+                                    scaleY = inboxDepthScale
+                                    alpha = inboxDepthAlpha
+                                }
                         ) {
                             Crossfade(
                                 targetState = state.currentTab,
@@ -220,7 +270,8 @@ fun OpenVoWiFiApp(
                                         conversations = state.conversations,
                                         isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
                                         onOpenChat = actions::onOpenChat,
-                                        onDeleteConversation = actions::onDeleteConversation
+                                        onDeleteConversation = actions::onDeleteConversation,
+                                        onCopyText = actions::onCopyText
                                     )
                                     1 -> DialerScreen(
                                         isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
@@ -258,11 +309,11 @@ fun OpenVoWiFiApp(
                 }
             }
 
-            // 悬浮层：固定全宽液态玻璃底部导航栏（结构 1，带实时模糊与水滴凸透镜拖动）
+            // 悬浮层 1：固定全宽液态玻璃底部导航栏（结构 1）
             LiquidGlassDock(
                 selectedTab = state.currentTab,
                 unreadCount = state.totalUnread,
-                visible = !inChatDetail,
+                visible = !smsSheetVisible,
                 onSelectTab = actions::onSelectTab,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -270,37 +321,47 @@ fun OpenVoWiFiApp(
                     .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
             )
 
-            // 短信聊天页（将在 Commit 3 升级为底部上浮液态玻璃统一面板）
+            // 悬浮层 2：结构 1 独立圆形液态玻璃 FAB（短信页 `+`，浮于底栏上方并预留水滴溢出空间）
+            LiquidGlassFab(
+                visible = state.currentTab == 0 && !smsSheetVisible,
+                icon = Icons.Rounded.Add,
+                contentDescription = "新建短信",
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    actions.onOpenComposeSms()
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 20.dp, bottom = 92.dp)
+            )
+
+            // 悬浮层 3：短信新建与已有对话统一底部上浮液态玻璃面板（精准覆盖至首条短信顶端，顶栏与状态胶囊全程可见）
+            val sheetTopPad = with(density) { topHeaderHeightPx.toDp() }
             AnimatedVisibility(
-                visible = inChatDetail,
-                enter = slideInHorizontally(tween(240)) { it } + fadeIn(tween(180)),
-                exit = slideOutHorizontally(tween(220)) { it } + fadeOut(tween(160))
+                visible = smsSheetVisible,
+                enter = slideInVertically(tween(250)) { it } + fadeIn(tween(190)),
+                exit = slideOutVertically(tween(210)) { it } + fadeOut(tween(160)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = sheetTopPad)
             ) {
-                lastChatPeer?.let { peer ->
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        if (showMiniCallBanner) {
-                            MiniCallBanner(
-                                call = state.activeCall,
-                                addStatusBarPadding = true,
-                                onExpand = { actions.onMinimizeCall(false) }
-                            )
-                        }
-                        SmsChatScreen(
-                            peer = peer,
-                            messages = state.chatMessages,
-                            isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
-                            consumeStatusBarInset = !showMiniCallBanner,
-                            onBack = actions::onCloseChat,
-                            onSendSms = { text -> actions.onSendSms(peer, text) },
-                            onCallPeer = { actions.onPlaceCall(peer) },
-                            onDeleteConversation = { actions.onDeleteConversation(peer) },
-                            onCopyText = actions::onCopyText
-                        )
-                    }
-                }
+                SmsFloatingSheet(
+                    composeMode = lastSheetCompose,
+                    chatPeer = lastChatPeer,
+                    chatMessages = state.chatMessages,
+                    composeMatchedPeer = state.composeMatchedPeer,
+                    composeMatchedMessages = state.composeMatchedMessages,
+                    isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
+                    onLookupComposeRecipient = actions::onLookupComposeRecipient,
+                    onDismiss = actions::onCloseChat,
+                    onSendSms = actions::onSendSms,
+                    onCallPeer = actions::onPlaceCall,
+                    onCopyText = actions::onCopyText
+                )
             }
 
-            // 全屏语音通话浮层
+            // 悬浮层 4：全屏语音通话浮层
             AnimatedVisibility(
                 visible = showFullCallOverlay,
                 enter = fadeIn() + slideInVertically { it / 6 },

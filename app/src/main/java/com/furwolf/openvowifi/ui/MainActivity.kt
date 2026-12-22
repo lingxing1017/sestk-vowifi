@@ -37,6 +37,7 @@ import com.furwolf.openvowifi.sim.UsimClientFactory
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiActions
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiApp
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiUiState
+import com.furwolf.openvowifi.ui.screens.SmsPeerMatcher
 import com.furwolf.openvowifi.ui.screens.Socks5ProbeUiState
 import com.furwolf.openvowifi.ui.theme.OpenVoWiFiTheme
 import rikka.shizuku.Shizuku
@@ -124,7 +125,12 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     private val actions = object : OpenVoWiFiActions {
         override fun onSelectTab(tab: Int) {
-            uiState = uiState.copy(currentTab = tab)
+            uiState = uiState.copy(
+                currentTab = tab,
+                smsComposeOpen = if (tab != 0) false else uiState.smsComposeOpen,
+                composeMatchedPeer = if (tab != 0) null else uiState.composeMatchedPeer,
+                composeMatchedMessages = if (tab != 0) emptyList() else uiState.composeMatchedMessages
+            )
             if (tab == 0) refreshSmsData()
             if (tab == 1) refreshCallLogs()
             if (tab == 3) refreshLogs()
@@ -146,34 +152,80 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
 
         override fun onOpenChat(peer: String) {
-            val normalized = SmsRepository.normalizePeer(peer)
-            repo.markConversationRead(normalized)
+            val conversations = repo.getConversations()
+            val matched = SmsPeerMatcher.findMatchingPeer(peer, conversations.map { it.peer })
+                ?: SmsRepository.normalizePeer(peer)
+            repo.markConversationRead(matched)
             VoWiFiForegroundService.instance?.refreshForegroundNotification()
             uiState = uiState.copy(
                 currentTab = 0,
-                activeChatPeer = normalized,
-                chatMessages = repo.getMessages(normalized),
+                smsComposeOpen = false,
+                composeMatchedPeer = null,
+                composeMatchedMessages = emptyList(),
+                activeChatPeer = matched,
+                chatMessages = repo.getMessages(matched),
                 conversations = repo.getConversations(),
                 totalUnread = repo.getTotalUnreadCount()
+            )
+        }
+
+        override fun onOpenComposeSms() {
+            uiState = uiState.copy(
+                currentTab = 0,
+                smsComposeOpen = true,
+                activeChatPeer = null,
+                composeMatchedPeer = null,
+                composeMatchedMessages = emptyList()
+            )
+        }
+
+        override fun onLookupComposeRecipient(rawRecipient: String) {
+            val matched = SmsPeerMatcher.findMatchingPeer(
+                raw = rawRecipient,
+                existingPeers = uiState.conversations.map { it.peer }
+            )
+            uiState = uiState.copy(
+                composeMatchedPeer = matched,
+                composeMatchedMessages = if (matched != null) repo.getMessages(matched) else emptyList()
             )
         }
 
         override fun onCloseChat() {
             uiState = uiState.copy(
                 activeChatPeer = null,
+                smsComposeOpen = false,
+                composeMatchedPeer = null,
+                composeMatchedMessages = emptyList(),
                 conversations = repo.getConversations(),
                 totalUnread = repo.getTotalUnreadCount()
             )
         }
 
-        override fun onSendSms(peer: String, text: String) {
+        override fun onSendSms(peer: String, text: String): Boolean {
             val svc = VoWiFiForegroundService.instance
             if (svc == null || VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.ONLINE) {
-                Toast.makeText(this@MainActivity, "请先点击右上角「上线」", Toast.LENGTH_SHORT).show()
-                return
+                Toast.makeText(this@MainActivity, "请先点击右上角状态胶囊上线", Toast.LENGTH_SHORT).show()
+                return false
             }
+            val targetPeer = SmsPeerMatcher.findMatchingPeer(
+                raw = peer,
+                existingPeers = uiState.conversations.map { it.peer }
+            ) ?: SmsRepository.normalizePeer(peer)
             repo.saveConfig(uiState.config)
-            svc.sendSmsAsync(peer, text, uiState.config.smscOverride)
+            svc.sendSmsAsync(targetPeer, text, uiState.config.smscOverride)
+            if (uiState.smsComposeOpen) {
+                repo.markConversationRead(targetPeer)
+                uiState = uiState.copy(
+                    smsComposeOpen = false,
+                    composeMatchedPeer = null,
+                    composeMatchedMessages = emptyList(),
+                    activeChatPeer = targetPeer,
+                    chatMessages = repo.getMessages(targetPeer),
+                    conversations = repo.getConversations(),
+                    totalUnread = repo.getTotalUnreadCount()
+                )
+            }
+            return true
         }
 
         override fun onDeleteConversation(peer: String) {
@@ -350,7 +402,9 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                     uiState.activeCall?.state != ImsSipClient.CallState.IDLE &&
                     !uiState.callMinimized
 
-                BackHandler(enabled = hasVisibleCall || (uiState.currentTab == 0 && uiState.activeChatPeer != null)) {
+                val hasSmsSheet = uiState.currentTab == 0 && (uiState.activeChatPeer != null || uiState.smsComposeOpen)
+
+                BackHandler(enabled = hasVisibleCall || hasSmsSheet) {
                     if (hasVisibleCall) {
                         actions.onMinimizeCall(true)
                     } else {
@@ -565,9 +619,11 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     private fun refreshSmsData() {
         val peer = uiState.activeChatPeer
+        val matchedComposePeer = uiState.composeMatchedPeer
         uiState = uiState.copy(
             conversations = repo.getConversations(),
             chatMessages = if (peer != null) repo.getMessages(peer) else emptyList(),
+            composeMatchedMessages = if (matchedComposePeer != null) repo.getMessages(matchedComposePeer) else emptyList(),
             totalUnread = repo.getTotalUnreadCount(),
             learnedSmsc = VoWiFiForegroundService.currentLearnedSmsc
         )
