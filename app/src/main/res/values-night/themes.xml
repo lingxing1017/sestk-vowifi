@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="sestk_window_background">#0E1724</color>
-    <color name="sestk_window_accent">#86E4CB</color>
+    <color name="sestk_window_background">#090E16</color>
+    <color name="sestk_window_accent">#5EEAD4</color>
     <style name="Theme.SestkVoWiFi" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/sestk_window_background</item>
         <item name="android:colorAccent">@color/sestk_window_accent</item>
