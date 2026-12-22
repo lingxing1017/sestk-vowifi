@@ -30,16 +30,21 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,8 +63,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.furwolf.openvowifi.data.VoWiFiConfig
+import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
 import com.furwolf.openvowifi.sim.SimAidResolver
@@ -77,6 +85,7 @@ fun ConfigScreen(
     onApplyDiscoveredSlotAids: (DiscoveredSlotAids) -> Unit,
     onDismissDiscoveredSlotAids: () -> Unit,
     onTestEpdg: () -> Unit,
+    onTestSocks5Proxy: () -> Unit,
     onRunSimProbe: () -> Unit,
     onTestEnvelope: (String) -> Unit,
     onRequestNotifPermission: () -> Unit
@@ -87,9 +96,12 @@ fun ConfigScreen(
     var showEnvelope by rememberSaveable { mutableStateOf(false) }
     var showSetup by rememberSaveable { mutableStateOf(false) }
     var showHelp by rememberSaveable { mutableStateOf(false) }
+    var showProxyPassword by rememberSaveable { mutableStateOf(false) }
     val appInfo = rememberInstalledAppInfo()
     val canRunDiagnostics = state.connState == VoWiFiForegroundService.ConnState.OFFLINE
     val isUsbMode = UsimClientFactory.isUsbMode(config.readerMode)
+    val socks5Config = config.toSocks5ProxyConfig()
+    val socks5Error = socks5Config.validateError()
     val colors = MaterialTheme.colorScheme
 
     fun update(value: VoWiFiConfig) {
@@ -267,6 +279,149 @@ fun ConfigScreen(
                     label = "APN (IDr)",
                     hint = "默认 ims"
                 )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (config.socks5Enabled) colors.primaryContainer.copy(alpha = 0.35f)
+                    else colors.surfaceContainerLow,
+                    contentColor = colors.onSurface
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VpnLock,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = if (config.socks5Enabled) colors.primary else colors.onSurfaceVariant
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "SOCKS5 UDP 代理",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = when {
+                                        !config.socks5Enabled -> "直连系统网络（需指定出口 IP 时开启）"
+                                        socks5Error == null -> "已启用 · ${socks5Config.displayEndpoint()}"
+                                        else -> "已启用 · 请补全有效主机与端口"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (config.socks5Enabled && socks5Error != null) colors.error else colors.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = config.socks5Enabled,
+                                enabled = canRunDiagnostics,
+                                onCheckedChange = { enabled -> update(config.copy(socks5Enabled = enabled)) }
+                            )
+                        }
+                        if (config.socks5Enabled) {
+                            SettingHint("需支持 UDP ASSOCIATE 的 SOCKS5 代理（HTTP 代理不可用）。可直接粘贴 socks5://user:pass@host:port 到主机框自动拆分。")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = config.socks5Host,
+                                    onValueChange = { raw ->
+                                        val parsed = Socks5ProxyConfig.parseSocksUriOrNull(raw)
+                                        if (parsed != null) {
+                                            update(
+                                                config.copy(
+                                                    socks5Enabled = true,
+                                                    socks5Host = parsed.cleanHost,
+                                                    socks5Port = parsed.port.toString(),
+                                                    socks5Username = parsed.username,
+                                                    socks5Password = parsed.password
+                                                )
+                                            )
+                                        } else {
+                                            update(config.copy(socks5Host = raw))
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    enabled = canRunDiagnostics,
+                                    label = { Text("代理主机") },
+                                    placeholder = { Text("127.0.0.1 或代理域名") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false)
+                                )
+                                OutlinedTextField(
+                                    value = config.socks5Port,
+                                    onValueChange = { raw ->
+                                        update(config.copy(socks5Port = raw.filter { ch -> ch in '0'..'9' }.take(5)))
+                                    },
+                                    modifier = Modifier.width(108.dp),
+                                    enabled = canRunDiagnostics,
+                                    label = { Text("端口") },
+                                    placeholder = { Text("1080") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = config.socks5Username,
+                                    onValueChange = { update(config.copy(socks5Username = it)) },
+                                    modifier = Modifier.weight(1f),
+                                    enabled = canRunDiagnostics,
+                                    label = { Text("用户名（可选）") },
+                                    placeholder = { Text("无认证留空") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false)
+                                )
+                                OutlinedTextField(
+                                    value = config.socks5Password,
+                                    onValueChange = { update(config.copy(socks5Password = it)) },
+                                    modifier = Modifier.weight(1f),
+                                    enabled = canRunDiagnostics,
+                                    label = { Text("密码（可选）") },
+                                    placeholder = { Text("无认证留空") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    visualTransformation = if (showProxyPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showProxyPassword = !showProxyPassword }) {
+                                            Icon(
+                                                imageVector = if (showProxyPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showProxyPassword) "隐藏密码" else "显示密码"
+                                            )
+                                        }
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                                )
+                            }
+                            if (socks5Error != null) {
+                                Text(
+                                    text = socks5Error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.error
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onTestSocks5Proxy,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = canRunDiagnostics && socks5Error == null
+                            ) {
+                                Text("测试 SOCKS5 代理连通性与 UDP")
+                            }
+                        }
+                    }
+                }
                 SettingsDisclosure(
                     title = "高级参数 · NAI / SMSC / AID",
                     expanded = showAdvanced,
@@ -551,7 +706,7 @@ private fun ConnectionHelpDialog(onDismiss: () -> Unit) {
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                HelpNote("ePDG 超时", "若日志解析到 198.18.0.0/15，可能是代理的 fake-ip。可暂关 TUN/VPN，或将 3gppnetwork.org 排除 fake-ip 并设为直连。")
+                HelpNote("ePDG 超时 / 地区 IP 限制", "若日志解析到 198.18.0.0/15，可能是本机代理 TUN 的 fake-ip，可将 3gppnetwork.org 排除 fake-ip。若运营商限制来源地区 IP，可在「连接参数」开启内置 SOCKS5 UDP 代理（需代理与上游节点支持 UDP ASSOCIATE）。")
                 HelpNote("VOXI 费用", "VoWiFi 上线不代表免费。请在 VOXI 账户核对套餐、余额及实际用量或扣费明细。")
                 HelpNote("锁屏后离线", "检查系统电池管理是否限制本应用后台运行，并开启通知以接收来电和短信提醒。")
             }

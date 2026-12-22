@@ -40,6 +40,7 @@ data class Socks5ProxyConfig(
         val h = cleanHost
         if (h.isBlank()) return "已启用 SOCKS5 代理，但代理主机为空"
         if (h.any { it.isWhitespace() || it == '/' || it == '@' }) return "SOCKS5 代理主机格式无效"
+        if (h.count { it == ':' } == 1) return "请将端口号填到右侧「端口」输入框，主机栏仅填域名或 IP"
         if (port !in 1..65535) return "SOCKS5 代理端口需在 1~65535 之间"
         if (username.toByteArray(Charsets.UTF_8).size > 255) return "SOCKS5 用户名不能超过 255 字节"
         if (password.toByteArray(Charsets.UTF_8).size > 255) return "SOCKS5 密码不能超过 255 字节"

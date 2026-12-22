@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.sim.UsimClientFactory
 
 data class SmsMessageEntity(
@@ -33,8 +34,25 @@ data class VoWiFiConfig(
     val smscOverride: String = "",
     val usimAidOverride: String = "",
     val isimAidOverride: String = "",
-    val readerMode: String = UsimClientFactory.READER_MODE_OMAPI
-)
+    val readerMode: String = UsimClientFactory.READER_MODE_OMAPI,
+    val socks5Enabled: Boolean = false,
+    val socks5Host: String = "",
+    val socks5Port: String = "",
+    val socks5Username: String = "",
+    val socks5Password: String = ""
+) {
+    fun toSocks5ProxyConfig(): Socks5ProxyConfig {
+        val rawPort = socks5Port.trim()
+        val parsedPort = if (rawPort.isEmpty()) Socks5ProxyConfig.DEFAULT_PORT else (rawPort.toIntOrNull() ?: -1)
+        return Socks5ProxyConfig(
+            enabled = socks5Enabled,
+            host = socks5Host,
+            port = parsedPort,
+            username = socks5Username,
+            password = socks5Password
+        )
+    }
+}
 
 /**
  * 原生 SQLite 本地短信数据库 + SharedPreferences 参数持久化（零第三方依赖）
@@ -241,7 +259,12 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
         smscOverride = prefs.getString("smsc_override", "") ?: "",
         usimAidOverride = prefs.getString("usim_aid_override", "") ?: "",
         isimAidOverride = prefs.getString("isim_aid_override", "") ?: "",
-        readerMode = UsimClientFactory.normalizeReaderMode(prefs.getString("reader_mode", UsimClientFactory.READER_MODE_OMAPI))
+        readerMode = UsimClientFactory.normalizeReaderMode(prefs.getString("reader_mode", UsimClientFactory.READER_MODE_OMAPI)),
+        socks5Enabled = prefs.getBoolean("socks5_enabled", false),
+        socks5Host = prefs.getString("socks5_host", "") ?: "",
+        socks5Port = prefs.getString("socks5_port", "") ?: "",
+        socks5Username = prefs.getString("socks5_username", "") ?: "",
+        socks5Password = prefs.getString("socks5_password", "") ?: ""
     )
 
     fun saveConfig(cfg: VoWiFiConfig) {
@@ -253,6 +276,11 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
             .putString("usim_aid_override", cfg.usimAidOverride.trim())
             .putString("isim_aid_override", cfg.isimAidOverride.trim())
             .putString("reader_mode", UsimClientFactory.normalizeReaderMode(cfg.readerMode))
+            .putBoolean("socks5_enabled", cfg.socks5Enabled)
+            .putString("socks5_host", Socks5ProxyConfig.normalizeHost(cfg.socks5Host))
+            .putString("socks5_port", cfg.socks5Port.trim())
+            .putString("socks5_username", cfg.socks5Username)
+            .putString("socks5_password", cfg.socks5Password)
             .apply()
     }
 }

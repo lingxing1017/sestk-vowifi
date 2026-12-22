@@ -136,6 +136,7 @@ interface OpenVoWiFiActions {
     fun onApplyDiscoveredSlotAids(slot: DiscoveredSlotAids)
     fun onDismissDiscoveredSlotAids()
     fun onTestEpdg()
+    fun onTestSocks5Proxy()
     fun onRunSimProbe()
     fun onTestEnvelope(plmn: String)
     fun onRequestNotifPermission()
@@ -284,6 +285,7 @@ fun OpenVoWiFiApp(
                             onApplyDiscoveredSlotAids = actions::onApplyDiscoveredSlotAids,
                             onDismissDiscoveredSlotAids = actions::onDismissDiscoveredSlotAids,
                             onTestEpdg = actions::onTestEpdg,
+                            onTestSocks5Proxy = actions::onTestSocks5Proxy,
                             onRunSimProbe = actions::onRunSimProbe,
                             onTestEnvelope = actions::onTestEnvelope,
                             onRequestNotifPermission = actions::onRequestNotifPermission

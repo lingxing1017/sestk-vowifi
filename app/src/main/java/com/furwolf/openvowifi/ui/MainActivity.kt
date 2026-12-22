@@ -25,6 +25,7 @@ import com.furwolf.openvowifi.data.CallLogRepository
 import com.furwolf.openvowifi.data.SmsRepository
 import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.ike.IkeV2EpdgClient
+import com.furwolf.openvowifi.ike.Socks5DnsResolver
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
@@ -288,6 +289,10 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
         override fun onTestEpdg() {
             ensureUsbPermissionOrRun { runTestEpdg() }
+        }
+
+        override fun onTestSocks5Proxy() {
+            runTestSocks5Proxy()
         }
 
         override fun onRunSimProbe() {
@@ -779,6 +784,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                         epdgHostOverride = cfg.epdgOverride,
                         apn = cfg.apn,
                         naiOverride = cfg.naiOverride,
+                        socks5Proxy = cfg.toSocks5ProxyConfig(),
                         keepAlive = false,
                         log = VoWiFiForegroundService::appendGlobalLog
                     )
@@ -787,6 +793,32 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                 VoWiFiForegroundService.appendGlobalLog("[异常] ${e.javaClass.name}: ${e.message}")
             }
         }.start()
+    }
+
+    private fun runTestSocks5Proxy() {
+        if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.OFFLINE) {
+            Toast.makeText(this, "请先断开在线服务再测试代理", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cfg = uiState.config
+        repo.saveConfig(cfg)
+        val proxyCfg = cfg.toSocks5ProxyConfig()
+        val testDomain = cfg.epdgOverride.trim()
+            .ifBlank { uiState.defaultEpdgHint.trim() }
+            .ifBlank { "one.one.one.one" }
+        VoWiFiForegroundService.clearLogs()
+        uiState = uiState.copy(currentTab = 3, logLines = emptyList())
+        Thread({
+            try {
+                Socks5DnsResolver.runConnectivityProbe(
+                    config = proxyCfg,
+                    testDomain = testDomain,
+                    log = VoWiFiForegroundService::appendGlobalLog
+                )
+            } catch (e: Throwable) {
+                VoWiFiForegroundService.appendGlobalLog("[异常] ${e.javaClass.name}: ${e.message}")
+            }
+        }, "SESTK-Socks5Probe").start()
     }
 
     private fun runFullProbe() {

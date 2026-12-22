@@ -43,6 +43,8 @@ class Socks5UdpTransportTest {
         assertEquals("[::1]:7890", v6.displayEndpoint())
 
         assertNull(Socks5ProxyConfig.parseSocksUriOrNull("127.0.0.1:7890"))
+        assertNotNull(Socks5ProxyConfig(enabled = true, host = "127.0.0.1:7890", port = 1080).validateError())
+        assertNull(Socks5ProxyConfig(enabled = true, host = "::1", port = 1080).validateError())
         assertNotNull(Socks5ProxyConfig(enabled = true, host = "", port = 1080).validateError())
         assertNotNull(Socks5ProxyConfig(enabled = true, host = "127.0.0.1", port = 0).validateError())
         assertNotNull(Socks5ProxyConfig(enabled = true, host = "127.0.0.1", port = 70000).validateError())

@@ -497,6 +497,7 @@ class VoWiFiForegroundService : Service() {
                     epdgHostOverride = cfg.epdgOverride,
                     apn = cfg.apn,
                     naiOverride = cfg.naiOverride,
+                    socks5Proxy = cfg.toSocks5ProxyConfig(),
                     keepAlive = true,
                     log = emit
                 )
