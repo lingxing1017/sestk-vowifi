@@ -26,6 +26,7 @@ import com.furwolf.openvowifi.data.SmsRepository
 import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.ike.IkeV2EpdgClient
 import com.furwolf.openvowifi.ike.Socks5DnsResolver
+import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
@@ -36,6 +37,7 @@ import com.furwolf.openvowifi.sim.UsimClientFactory
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiActions
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiApp
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiUiState
+import com.furwolf.openvowifi.ui.screens.Socks5ProbeUiState
 import com.furwolf.openvowifi.ui.theme.OpenVoWiFiTheme
 import rikka.shizuku.Shizuku
 
@@ -52,6 +54,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     private var resumed = false
     private var afterMicrophoneGrant: (() -> Unit)? = null
     private var pendingUsbAction: (() -> Unit)? = null
+    private var socks5ProbeSeq: Long = 0L
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -291,8 +294,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             ensureUsbPermissionOrRun { runTestEpdg() }
         }
 
-        override fun onTestSocks5Proxy() {
-            runTestSocks5Proxy()
+        override fun onTestSocks5Proxy(config: Socks5ProxyConfig) {
+            runTestSocks5Proxy(config)
         }
 
         override fun onRunSimProbe() {
@@ -795,28 +798,47 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }.start()
     }
 
-    private fun runTestSocks5Proxy() {
-        if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.OFFLINE) {
-            Toast.makeText(this, "请先断开在线服务再测试代理", Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun runTestSocks5Proxy(proxyCfg: Socks5ProxyConfig) {
+        val normalized = proxyCfg.copy(enabled = true)
+        val key = Socks5ProbeUiState.keyFor(normalized)
+        val seq = ++socks5ProbeSeq
+        uiState = uiState.copy(
+            socks5Probe = Socks5ProbeUiState(
+                testing = true,
+                probeKey = key,
+                success = null,
+                badgeText = "测速中",
+                detailText = ""
+            )
+        )
         val cfg = uiState.config
-        repo.saveConfig(cfg)
-        val proxyCfg = cfg.toSocks5ProxyConfig()
         val testDomain = cfg.epdgOverride.trim()
             .ifBlank { uiState.defaultEpdgHint.trim() }
             .ifBlank { "one.one.one.one" }
-        VoWiFiForegroundService.clearLogs()
-        uiState = uiState.copy(currentTab = 3, logLines = emptyList())
         Thread({
-            try {
-                Socks5DnsResolver.runConnectivityProbe(
-                    config = proxyCfg,
+            val res = try {
+                Socks5DnsResolver.runConnectivityProbeDetailed(
+                    config = normalized,
                     testDomain = testDomain,
                     log = VoWiFiForegroundService::appendGlobalLog
                 )
             } catch (e: Throwable) {
-                VoWiFiForegroundService.appendGlobalLog("[异常] ${e.javaClass.name}: ${e.message}")
+                val msg = "${e.javaClass.simpleName}: ${e.message}"
+                VoWiFiForegroundService.appendGlobalLog("[异常] $msg")
+                Socks5DnsResolver.ProbeResult(false, null, "测试异常", msg)
+            }
+            runOnUiThread {
+                if (socks5ProbeSeq == seq) {
+                    uiState = uiState.copy(
+                        socks5Probe = Socks5ProbeUiState(
+                            testing = false,
+                            probeKey = key,
+                            success = res.success,
+                            badgeText = res.badgeText,
+                            detailText = res.detailText
+                        )
+                    )
+                }
             }
         }, "SESTK-Socks5Probe").start()
     }

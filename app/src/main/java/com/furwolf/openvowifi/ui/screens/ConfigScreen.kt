@@ -1,6 +1,8 @@
 package com.furwolf.openvowifi.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,11 +18,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
@@ -32,10 +36,11 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +52,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +62,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -65,7 +74,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
@@ -85,7 +96,7 @@ fun ConfigScreen(
     onApplyDiscoveredSlotAids: (DiscoveredSlotAids) -> Unit,
     onDismissDiscoveredSlotAids: () -> Unit,
     onTestEpdg: () -> Unit,
-    onTestSocks5Proxy: () -> Unit,
+    onTestSocks5Proxy: (Socks5ProxyConfig) -> Unit,
     onRunSimProbe: () -> Unit,
     onTestEnvelope: (String) -> Unit,
     onRequestNotifPermission: () -> Unit
@@ -96,12 +107,16 @@ fun ConfigScreen(
     var showEnvelope by rememberSaveable { mutableStateOf(false) }
     var showSetup by rememberSaveable { mutableStateOf(false) }
     var showHelp by rememberSaveable { mutableStateOf(false) }
-    var showProxyPassword by rememberSaveable { mutableStateOf(false) }
+    var showProxyDialog by rememberSaveable { mutableStateOf(false) }
+    var enableProxyOnDialogSave by rememberSaveable { mutableStateOf(false) }
     val appInfo = rememberInstalledAppInfo()
     val canRunDiagnostics = state.connState == VoWiFiForegroundService.ConnState.OFFLINE
     val isUsbMode = UsimClientFactory.isUsbMode(config.readerMode)
     val socks5Config = config.toSocks5ProxyConfig()
     val socks5Error = socks5Config.validateError()
+    val savedProxyCandidate = config.copy(socks5Enabled = true).toSocks5ProxyConfig()
+    val hasValidSavedProxy = savedProxyCandidate.validateError() == null
+    val probeMatchesCurrent = state.socks5Probe.matches(savedProxyCandidate)
     val colors = MaterialTheme.colorScheme
 
     fun update(value: VoWiFiConfig) {
@@ -280,141 +295,122 @@ fun ConfigScreen(
                     hint = "默认 ims"
                 )
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (config.socks5Enabled) colors.primaryContainer.copy(alpha = 0.35f)
-                    else colors.surfaceContainerLow,
-                    contentColor = colors.onSurface
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.VpnLock,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = if (config.socks5Enabled) colors.primary else colors.onSurfaceVariant
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "SOCKS5 UDP 代理",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = when {
-                                        !config.socks5Enabled -> "直连系统网络（需指定出口 IP 时开启）"
-                                        socks5Error == null -> "已启用 · ${socks5Config.displayEndpoint()}"
-                                        else -> "已启用 · 请补全有效主机与端口"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (config.socks5Enabled && socks5Error != null) colors.error else colors.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = config.socks5Enabled,
-                                enabled = canRunDiagnostics,
-                                onCheckedChange = { enabled -> update(config.copy(socks5Enabled = enabled)) }
-                            )
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = canRunDiagnostics) {
+                            enableProxyOnDialogSave = false
+                            showProxyDialog = true
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceContainerLow,
+                    contentColor = colors.onSurface,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (config.socks5Enabled && socks5Error != null) {
+                            colors.error.copy(alpha = 0.65f)
+                        } else {
+                            colors.outlineVariant
                         }
-                        if (config.socks5Enabled) {
-                            SettingHint("需支持 UDP ASSOCIATE 的 SOCKS5 代理（HTTP 代理不可用）。可直接粘贴 socks5://user:pass@host:port 到主机框自动拆分。")
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 10.dp, end = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .background(
+                                    color = when {
+                                        !config.socks5Enabled -> colors.outlineVariant
+                                        socks5Error != null -> colors.error
+                                        else -> colors.primary
+                                    },
+                                    shape = CircleShape
+                                )
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                OutlinedTextField(
-                                    value = config.socks5Host,
-                                    onValueChange = { raw ->
-                                        val parsed = Socks5ProxyConfig.parseSocksUriOrNull(raw)
-                                        if (parsed != null) {
-                                            update(
-                                                config.copy(
-                                                    socks5Enabled = true,
-                                                    socks5Host = parsed.cleanHost,
-                                                    socks5Port = parsed.port.toString(),
-                                                    socks5Username = parsed.username,
-                                                    socks5Password = parsed.password
-                                                )
-                                            )
-                                        } else {
-                                            update(config.copy(socks5Host = raw))
+                                Text(
+                                    text = "SOCKS5 代理",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                if (config.socks5Enabled && probeMatchesCurrent && state.socks5Probe.badgeText.isNotBlank()) {
+                                    val ok = state.socks5Probe.success == true
+                                    val testing = state.socks5Probe.testing
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = when {
+                                            testing -> colors.secondaryContainer
+                                            ok -> colors.primaryContainer
+                                            else -> colors.errorContainer
+                                        },
+                                        contentColor = when {
+                                            testing -> colors.onSecondaryContainer
+                                            ok -> colors.onPrimaryContainer
+                                            else -> colors.onErrorContainer
                                         }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    enabled = canRunDiagnostics,
-                                    label = { Text("代理主机", maxLines = 1) },
-                                    placeholder = { Text("127.0.0.1 或代理域名") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false)
-                                )
-                                OutlinedTextField(
-                                    value = config.socks5Port,
-                                    onValueChange = { raw ->
-                                        update(config.copy(socks5Port = raw.filter { ch -> ch in '0'..'9' }.take(5)))
-                                    },
-                                    modifier = Modifier.width(108.dp),
-                                    enabled = canRunDiagnostics,
-                                    label = { Text("端口", maxLines = 1) },
-                                    placeholder = { Text("1080") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false)
-                                )
-                            }
-                            OutlinedTextField(
-                                value = config.socks5Username,
-                                onValueChange = { update(config.copy(socks5Username = it)) },
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = canRunDiagnostics,
-                                label = { Text("用户名（可选）", maxLines = 1) },
-                                placeholder = { Text("无认证留空") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false)
-                            )
-                            OutlinedTextField(
-                                value = config.socks5Password,
-                                onValueChange = { update(config.copy(socks5Password = it)) },
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = canRunDiagnostics,
-                                label = { Text("密码（可选）", maxLines = 1) },
-                                placeholder = { Text("无认证留空") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                visualTransformation = if (showProxyPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showProxyPassword = !showProxyPassword }) {
-                                        Icon(
-                                            imageVector = if (showProxyPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showProxyPassword) "隐藏密码" else "显示密码"
+                                    ) {
+                                        Text(
+                                            text = state.socks5Probe.badgeText,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
                                         )
                                     }
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    !config.socks5Enabled && hasValidSavedProxy ->
+                                        "已关闭 · ${savedProxyCandidate.displayEndpoint()}"
+                                    !config.socks5Enabled -> "已关闭 · 走系统直连"
+                                    socks5Error == null ->
+                                        "${socks5Config.displayEndpoint()} · ${if (socks5Config.hasAuth) "已认证" else "无认证"}"
+                                    else -> "未设置地址 · 点此填写"
                                 },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = if (hasValidSavedProxy) FontFamily.Monospace else FontFamily.Default,
+                                color = if (config.socks5Enabled && socks5Error != null) {
+                                    colors.error
+                                } else {
+                                    colors.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            if (socks5Error != null) {
-                                Text(
-                                    text = socks5Error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.error
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = onTestSocks5Proxy,
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = canRunDiagnostics && socks5Error == null
-                            ) {
-                                Text("测试 SOCKS5 代理连通性与 UDP")
-                            }
                         }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "编辑代理",
+                            modifier = Modifier.size(18.dp),
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
+                        Switch(
+                            checked = config.socks5Enabled,
+                            enabled = canRunDiagnostics,
+                            onCheckedChange = { enabled ->
+                                if (enabled && !hasValidSavedProxy) {
+                                    enableProxyOnDialogSave = true
+                                    showProxyDialog = true
+                                } else {
+                                    update(config.copy(socks5Enabled = enabled))
+                                }
+                            }
+                        )
                     }
                 }
                 SettingsDisclosure(
@@ -545,6 +541,30 @@ fun ConfigScreen(
 
     if (showSetup) CardSetupDialog(appInfo.signingFingerprints, onDismiss = { showSetup = false })
     if (showHelp) ConnectionHelpDialog(onDismiss = { showHelp = false })
+    if (showProxyDialog) {
+        Socks5ProxyDialog(
+            initialConfig = config,
+            probeState = state.socks5Probe,
+            onTestProxy = onTestSocks5Proxy,
+            onSave = { savedProxy ->
+                val next = config.copy(
+                    socks5Enabled = if (enableProxyOnDialogSave) true else config.socks5Enabled,
+                    socks5Host = savedProxy.cleanHost,
+                    socks5Port = savedProxy.port.toString(),
+                    socks5Username = savedProxy.username,
+                    socks5Password = savedProxy.password
+                )
+                config = next
+                onUpdateConfig(next, true)
+                enableProxyOnDialogSave = false
+                showProxyDialog = false
+            },
+            onDismiss = {
+                enableProxyOnDialogSave = false
+                showProxyDialog = false
+            }
+        )
+    }
     if (state.discoveredSlotAids.isNotEmpty()) {
         DiscoveredSlotAidDialog(
             slots = state.discoveredSlotAids,
@@ -687,6 +707,277 @@ private fun SettingsSectionCard(icon: ImageVector, title: String, content: @Comp
                 )
             }
             content()
+        }
+    }
+}
+
+@Composable
+private fun Socks5ProxyDialog(
+    initialConfig: VoWiFiConfig,
+    probeState: Socks5ProbeUiState,
+    onTestProxy: (Socks5ProxyConfig) -> Unit,
+    onSave: (Socks5ProxyConfig) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val initialEndpoint = remember(initialConfig) {
+        val h = Socks5ProxyConfig.normalizeHost(initialConfig.socks5Host)
+        if (h.isBlank()) {
+            ""
+        } else {
+            val port = initialConfig.socks5Port.trim().ifEmpty { Socks5ProxyConfig.DEFAULT_PORT.toString() }
+            if (h.contains(':')) "[$h]:$port" else "$h:$port"
+        }
+    }
+    var endpointInput by rememberSaveable { mutableStateOf(initialEndpoint) }
+    var needAuth by rememberSaveable {
+        mutableStateOf(initialConfig.socks5Username.isNotEmpty() || initialConfig.socks5Password.isNotEmpty())
+    }
+    var username by rememberSaveable { mutableStateOf(initialConfig.socks5Username) }
+    var password by rememberSaveable { mutableStateOf(initialConfig.socks5Password) }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
+
+    val parseResult = remember(endpointInput, needAuth, username, password) {
+        Socks5ProxyConfig.parseEndpointInput(
+            raw = endpointInput,
+            username = if (needAuth) username else "",
+            password = if (needAuth) password else ""
+        )
+    }
+    val validConfig = parseResult.config
+    val probeMatchesDraft = validConfig != null && probeState.matches(validConfig)
+
+    val filledColors = TextFieldDefaults.colors(
+        focusedContainerColor = colors.surfaceContainerHigh,
+        unfocusedContainerColor = colors.surfaceContainer,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        disabledIndicatorColor = Color.Transparent
+    )
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 360.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = colors.surface,
+            contentColor = colors.onSurface,
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "SOCKS5 代理地址",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "填 host:port 或粘贴 socks5:// 链接（仅支持 UDP）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextField(
+                        value = endpointInput,
+                        onValueChange = { raw ->
+                            val uriCheck = Socks5ProxyConfig.parseEndpointInput(raw)
+                            if (uriCheck.extractedCredentials && uriCheck.config != null) {
+                                needAuth = true
+                                username = uriCheck.config.username
+                                password = uriCheck.config.password
+                                endpointInput = uriCheck.config.displayEndpoint()
+                            } else {
+                                endpointInput = raw
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = filledColors,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        placeholder = {
+                            Text(
+                                text = "192.168.31.90:7890",
+                                fontFamily = FontFamily.Monospace
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false
+                        )
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val helperText = when {
+                            endpointInput.isBlank() -> "支持 IPv4 / 域名 / [IPv6]:端口，默认 1080"
+                            parseResult.error != null -> parseResult.error
+                            validConfig != null -> "识别为 ${validConfig.displayEndpoint()} · UDP"
+                            else -> ""
+                        }
+                        Text(
+                            text = helperText,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (endpointInput.isNotBlank() && parseResult.error != null) {
+                                colors.error
+                            } else {
+                                colors.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (probeMatchesDraft && !probeState.testing && probeState.success != null) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (probeState.success) "代理可用" else probeState.badgeText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (probeState.success) colors.primary else colors.error,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (probeMatchesDraft && probeState.success == false && probeState.detailText.isNotBlank()) {
+                        Text(
+                            text = probeState.detailText,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { needAuth = !needAuth }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Checkbox(
+                            checked = needAuth,
+                            onCheckedChange = { needAuth = it }
+                        )
+                        Text(
+                            text = "需要用户名和密码",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    AnimatedVisibility(visible = needAuth) {
+                        Column(
+                            modifier = Modifier.padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = filledColors,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                placeholder = { Text("用户名") },
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Ascii,
+                                    autoCorrectEnabled = false
+                                )
+                            )
+                            TextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = filledColors,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                placeholder = { Text("密码") },
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                        Icon(
+                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showPassword) "隐藏密码" else "显示密码"
+                                        )
+                                    }
+                                },
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    autoCorrectEnabled = false
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(
+                        onClick = { validConfig?.let(onTestProxy) },
+                        enabled = validConfig != null && !probeState.testing,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        if (probeState.testing && probeMatchesDraft) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("测速中")
+                        } else if (probeMatchesDraft && probeState.success == true) {
+                            Text(
+                                text = "✓ ${probeState.badgeText}",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        } else {
+                            Text(
+                                text = "测试 UDP",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onDismiss) {
+                            Text("取消")
+                        }
+                        Button(
+                            onClick = { validConfig?.let(onSave) },
+                            enabled = validConfig != null,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
+                        ) {
+                            Text("保存")
+                        }
+                    }
+                }
+            }
         }
     }
 }

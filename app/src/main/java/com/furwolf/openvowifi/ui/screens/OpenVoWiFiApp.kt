@@ -77,12 +77,29 @@ import com.furwolf.openvowifi.data.CallLogEntity
 import com.furwolf.openvowifi.data.ConversationSummary
 import com.furwolf.openvowifi.data.SmsMessageEntity
 import com.furwolf.openvowifi.data.VoWiFiConfig
+import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
 import kotlinx.coroutines.delay
 import me.sestk.vowifi.R
 import java.util.Locale
+
+data class Socks5ProbeUiState(
+    val testing: Boolean = false,
+    val probeKey: String = "",
+    val success: Boolean? = null,
+    val badgeText: String = "",
+    val detailText: String = ""
+) {
+    fun matches(config: Socks5ProxyConfig): Boolean =
+        probeKey.isNotEmpty() && probeKey == keyFor(config)
+
+    companion object {
+        fun keyFor(config: Socks5ProxyConfig): String =
+            "${config.displayEndpoint()}|${config.username}|${config.password.length}|${config.password.hashCode()}"
+    }
+}
 
 data class OpenVoWiFiUiState(
     val connState: VoWiFiForegroundService.ConnState = VoWiFiForegroundService.ConnState.OFFLINE,
@@ -102,6 +119,7 @@ data class OpenVoWiFiUiState(
     val cardInfoText: String = "点击下方「读取当前卡」查看当前激活的 SIM / eSIM 信息",
     val defaultEpdgHint: String = "",
     val config: VoWiFiConfig = VoWiFiConfig(),
+    val socks5Probe: Socks5ProbeUiState = Socks5ProbeUiState(),
     val shizukuQuerying: Boolean = false,
     val discoveredSlotAids: List<DiscoveredSlotAids> = emptyList(),
     val usbReaderDetected: Boolean = false,
@@ -136,7 +154,7 @@ interface OpenVoWiFiActions {
     fun onApplyDiscoveredSlotAids(slot: DiscoveredSlotAids)
     fun onDismissDiscoveredSlotAids()
     fun onTestEpdg()
-    fun onTestSocks5Proxy()
+    fun onTestSocks5Proxy(config: Socks5ProxyConfig)
     fun onRunSimProbe()
     fun onTestEnvelope(plmn: String)
     fun onRequestNotifPermission()
