@@ -71,6 +71,18 @@ class OmapiUsimClient(private val context: Context) : Closeable {
         )
     }
 
+    private val aidCachePrefs =
+        context.applicationContext.getSharedPreferences("vowifi_aid_cache", Context.MODE_PRIVATE)
+
+    private fun loadCachedAid(readerName: String, kind: String): String =
+        aidCachePrefs.getString("${readerName.uppercase()}_$kind", "") ?: ""
+
+    private fun saveCachedAid(readerName: String, kind: String, hex: String) {
+        if (hex.isNotBlank()) {
+            aidCachePrefs.edit().putString("${readerName.uppercase()}_$kind", hex).apply()
+        }
+    }
+
     @Synchronized
     fun connect(
         preferredReader: String? = null,
@@ -136,11 +148,16 @@ class OmapiUsimClient(private val context: Context) : Closeable {
                     }
                 }
 
-                // 1. 优先快速路径：用户自定义 AID 或 7 字节标准 USIM 前缀
+                // 1. 优先快速路径：用户自定义 AID → 本卡槽上次命中缓存 → 7 字节标准 USIM 前缀
+                val cachedUsim = loadCachedAid(reader.name, "usim")
+                val cachedIsim = loadCachedAid(reader.name, "isim")
                 var matchedUsim: Pair<AidCandidate, Channel>? = null
                 val quickCandidates = buildList {
                     SimAidResolver.parseValidAidHex(usimAidOverride)?.let {
                         add(AidCandidate("自定义 USIM AID", it))
+                    }
+                    SimAidResolver.parseValidAidHex(cachedUsim)?.let {
+                        add(AidCandidate("上次命中 USIM 缓存", it))
                     }
                     add(AidCandidate("USIM前缀", SimAidResolver.USIM_PREFIX_HEX))
                 }
@@ -156,7 +173,11 @@ class OmapiUsimClient(private val context: Context) : Closeable {
                 // 2. 快速路径未命中（例如卡片不支持 7 字节部分 AID），尝试 EF_DIR 与内置常见完整 AID 回退
                 if (matchedUsim == null) {
                     efDirAids = discoverAidsFromEfDir(activeSess)
-                    val allUsimCandidates = SimAidResolver.buildUsimCandidates(usimAidOverride, efDirAids)
+                    val allUsimCandidates = SimAidResolver.buildUsimCandidates(
+                        customOverride = usimAidOverride,
+                        efDirAids = efDirAids,
+                        cachedAid = cachedUsim
+                    )
                     for (cand in allUsimCandidates) {
                         if (cand.hex in triedUsim) continue
                         val ch = tryOpen(cand)
@@ -173,13 +194,15 @@ class OmapiUsimClient(private val context: Context) : Closeable {
                     usimChannel = ch
                     activeReaderName = reader.name
                     matchedUsimAid = usimCand.hex
+                    saveCachedAid(reader.name, "usim", matchedUsimAid)
                     log("✅ OMAPI 已连接 ${reader.name} 并打开 USIM 逻辑通道 (${usimCand.label}: ${usimCand.hex})")
 
-                    // 顺便探测是否存在独立的 ISIM 应用（优先自定义 / EF_DIR / 7B 前缀 / 由 USIM 推导完整 AID）
+                    // 顺便探测是否存在独立的 ISIM 应用（优先自定义 / 缓存 / EF_DIR / 7B 前缀 / 由 USIM 推导完整 AID）
                     val isimCandidates = SimAidResolver.buildIsimCandidates(
                         customOverride = isimAidOverride,
                         efDirAids = efDirAids,
-                        matchedUsimAid = matchedUsimAid
+                        matchedUsimAid = matchedUsimAid,
+                        cachedAid = cachedIsim
                     )
                     for (isimCand in isimCandidates) {
                         val iCh = try {
@@ -192,6 +215,7 @@ class OmapiUsimClient(private val context: Context) : Closeable {
                         if (iCh != null) {
                             isimChannel = iCh
                             matchedIsimAid = isimCand.hex
+                            saveCachedAid(reader.name, "isim", matchedIsimAid)
                             log("✅ 检测到独立 ISIM 应用，已打开 ISIM 逻辑通道 (${isimCand.label}: ${isimCand.hex})")
                             break
                         }

@@ -60,6 +60,21 @@ class SimAidResolverTest {
         assertFalse(candidates.any { it.hex.startsWith(SimAidResolver.ISIM_PREFIX_HEX) })
     }
 
+    @Test fun prioritizesCachedAidAfterCustomOverrideAndBeforePrefix() {
+        val cached = "A0000000871002FF85F00189000001FF"
+        val custom = "A0000000871002FF99FF018900000100"
+
+        val withoutCustom = SimAidResolver.buildUsimCandidates(cachedAid = cached)
+        assertEquals(cached, withoutCustom[0].hex)
+        assertEquals("上次命中 USIM 缓存", withoutCustom[0].label)
+        assertEquals(SimAidResolver.USIM_PREFIX_HEX, withoutCustom[1].hex)
+        assertEquals(1, withoutCustom.count { it.hex == cached })
+
+        val withCustom = SimAidResolver.buildUsimCandidates(customOverride = custom, cachedAid = cached)
+        assertEquals(custom, withCustom[0].hex)
+        assertEquals(cached, withCustom[1].hex)
+    }
+
     @Test fun includesDerivedFullIsimAidWhenMatchedUsimIsFullAid() {
         val matchedUsim = "A0000000871002FF33FF018900000100"
         val candidates = SimAidResolver.buildIsimCandidates(

@@ -20,6 +20,9 @@ import java.util.concurrent.TimeUnit
 
 class SimProbeEngine(private val context: Context) {
 
+    private val aidCachePrefs =
+        context.applicationContext.getSharedPreferences("vowifi_aid_cache", Context.MODE_PRIVATE)
+
     data class Summary(
         var hasCarrierPrivileges: Boolean = false,
         var iccAuthAllowed: Boolean = false,
@@ -293,7 +296,7 @@ class SimProbeEngine(private val context: Context) {
 
                     // 2c. 尝试探测 EF_DIR 获取真实 AID，再测试 USIM / ISIM 通道与 AUTHENTICATE
                     val discoveredAids = probeEfDir(session, log)
-                    probeUsimAndIsim(session, discoveredAids, usimAidOverride, isimAidOverride, summary, log)
+                    probeUsimAndIsim(session, reader.name, discoveredAids, usimAidOverride, isimAidOverride, summary, log)
 
                 } catch (e: Throwable) {
                     log("  打开 Session 失败: ${e.javaClass.simpleName}: ${e.message}")
@@ -407,6 +410,7 @@ class SimProbeEngine(private val context: Context) {
 
     private fun probeUsimAndIsim(
         session: Session,
+        readerName: String,
         discoveredAids: List<Pair<String, ByteArray>>,
         usimAidOverride: String,
         isimAidOverride: String,
@@ -415,7 +419,9 @@ class SimProbeEngine(private val context: Context) {
     ) {
         log("  [2c-2] 尝试打开 USIM / ISIM 通道并发送无害 AKA 测试指令...")
         val discoveredHex = discoveredAids.map { (name, aid) -> name to bytesToHex(aid) }
-        val usimCandidates = SimAidResolver.buildUsimCandidates(usimAidOverride, discoveredHex)
+        val cachedUsim = aidCachePrefs.getString("${readerName.uppercase()}_usim", "") ?: ""
+        val cachedIsim = aidCachePrefs.getString("${readerName.uppercase()}_isim", "") ?: ""
+        val usimCandidates = SimAidResolver.buildUsimCandidates(usimAidOverride, discoveredHex, cachedUsim)
         val authApdu = buildFakeAkaAuthenticateApdu()
 
         var blockedBySecurity = false
@@ -442,8 +448,10 @@ class SimProbeEngine(private val context: Context) {
                 if (isUsim) {
                     summary.omapiUsimOpened = true
                     matchedUsimHex = candidate.hex
+                    aidCachePrefs.edit().putString("${readerName.uppercase()}_usim", candidate.hex).apply()
                 } else {
                     summary.omapiIsimOpened = true
+                    aidCachePrefs.edit().putString("${readerName.uppercase()}_isim", candidate.hex).apply()
                 }
                 log("      ✅ 通道打开成功！SELECT SW=${getStatusWord(channel.selectResponse)}")
 
@@ -489,7 +497,8 @@ class SimProbeEngine(private val context: Context) {
         val isimCandidates = SimAidResolver.buildIsimCandidates(
             customOverride = isimAidOverride,
             efDirAids = discoveredHex,
-            matchedUsimAid = matchedUsimHex
+            matchedUsimAid = matchedUsimHex,
+            cachedAid = cachedIsim
         )
         for (candidate in isimCandidates) {
             if (tryProbeCandidate(candidate, isUsim = false) || blockedBySecurity) break
