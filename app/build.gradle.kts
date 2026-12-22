@@ -7,12 +7,12 @@ plugins {
 
 android {
     namespace = "me.sestk.vowifi"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "me.sestk.vowifi"
         minSdk = 28
-        targetSdk = 37
+        targetSdk = 36
         versionCode = 8
         versionName = (project.findProperty("appVersionName") as? String) ?: "2.3.0-sestk.2"
     }
@@ -42,19 +42,19 @@ android {
         compose = true
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 }
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_21)
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.05.00")
     implementation(composeBom)
 
     implementation("androidx.activity:activity-compose:1.13.0")
