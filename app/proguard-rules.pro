@@ -7,3 +7,9 @@
 # 保护 Android OMAPI 与安全元件相关框架接口
 -dontwarn android.se.omapi.**
 -keep class android.se.omapi.** { *; }
+
+# 保护可选 Shizuku Binder / AIDL 接口
+-dontwarn rikka.shizuku.**
+-dontwarn moe.shizuku.**
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
