@@ -13,8 +13,8 @@ android {
         applicationId = "me.sestk.vowifi"
         minSdk = 28
         targetSdk = 36
-        versionCode = 8
-        versionName = (project.findProperty("appVersionName") as? String) ?: "2.3.0-sestk.2"
+        versionCode = 9
+        versionName = (project.findProperty("appVersionName") as? String) ?: "2.4.0"
     }
 
     buildTypes {
