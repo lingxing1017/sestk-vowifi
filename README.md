@@ -54,7 +54,10 @@
 # 用自己的 keystore 签名后即可安装；签名密钥不进仓库
 ```
 
-推送 `v*.*.*` 格式的 Git tag 会触发 [release.yml](.github/workflows/release.yml) 自动运行单测并生成未签名 Release APK 的 Draft Release。
+推送 `v*.*.*` 格式的 Git tag（或在 Actions 页手动运行 `Build & Draft Release`）会触发 [release.yml](.github/workflows/release.yml) 运行单测、构建 Release APK 并生成 Draft Release。工作流采用 `build` 与 `release` 双 Job 隔离签名：
+
+- 配置仓库 Secrets `SIGNING_KEYSTORE_B64`、`SIGNING_STOREPASS`、`SIGNING_KEY_ALIAS`（可选 `SIGNING_KEYPASS`、`SIGNING_EXPECT_CERT_SHA1`）后，自动使用 `zipalign` + `apksigner` 输出已签名 `*-signed.apk` 并在 Release 说明中附带证书 SHA-1。
+- 未配置签名 Secrets 时自动回退输出未签名 `*-unsigned.apk`。
 
 ## License
 MIT（继承自上游，见 [LICENSE](LICENSE)）。上游版权 © 2026 一派狐言；SESTK 定制基线源自 [miuiadmin/sestk-vowifi](https://github.com/miuiadmin/sestk-vowifi)。
