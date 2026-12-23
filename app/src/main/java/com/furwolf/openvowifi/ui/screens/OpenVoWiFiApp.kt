@@ -74,6 +74,7 @@ import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
+import com.furwolf.openvowifi.ui.components.LiquidDockBottomMargin
 import com.furwolf.openvowifi.ui.components.LiquidGlassDock
 import com.furwolf.openvowifi.ui.components.LiquidGlassFab
 import com.furwolf.openvowifi.ui.theme.GlassPill
@@ -331,7 +332,7 @@ fun OpenVoWiFiApp(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = LiquidDockBottomMargin)
             )
 
             // 悬浮层 2：电话页半透液态玻璃拨号盘抽屉（位于悬浮层，实时模糊背后通话记录）

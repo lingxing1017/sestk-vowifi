@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furwolf.openvowifi.data.CallLogEntity
 import com.furwolf.openvowifi.data.CallLogRepository
+import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
 import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
@@ -207,7 +208,7 @@ fun DialerScreen(
                     start = 28.dp,
                     end = 28.dp,
                     top = 56.dp,
-                    bottom = (if (dialpadVisible) 420.dp else 160.dp) + navBottom
+                    bottom = (if (dialpadVisible) 420.dp else LiquidDockBottomClearance) + navBottom
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -291,7 +292,7 @@ fun DialerScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 2.dp,
-                    bottom = (if (dialpadVisible) 430.dp else 164.dp) + navBottom
+                    bottom = (if (dialpadVisible) 430.dp else LiquidDockBottomClearance) + navBottom
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {

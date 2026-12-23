@@ -87,6 +87,7 @@ import com.furwolf.openvowifi.data.ConversationSummary
 import com.furwolf.openvowifi.data.SmsMessageEntity
 import com.furwolf.openvowifi.data.SmsRepository
 import com.furwolf.openvowifi.ims.Sms3gppCodec
+import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
 import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
@@ -181,7 +182,7 @@ fun SmsInboxScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 32.dp, end = 32.dp, bottom = 120.dp + navBottom),
+                    .padding(start = 32.dp, end = 32.dp, bottom = LiquidDockBottomClearance + navBottom),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -228,7 +229,7 @@ fun SmsInboxScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 4.dp,
-                    bottom = 164.dp + navBottom
+                    bottom = LiquidDockBottomClearance + navBottom
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {

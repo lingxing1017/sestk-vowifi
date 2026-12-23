@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
 import com.furwolf.openvowifi.ui.theme.GlassPill
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
 
@@ -65,7 +66,7 @@ fun LogScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 88.dp + navBottom),
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = LiquidDockBottomClearance + navBottom),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // 顶部轻透液态玻璃控制胶囊行

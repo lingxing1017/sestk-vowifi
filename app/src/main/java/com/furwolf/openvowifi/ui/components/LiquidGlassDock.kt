@@ -102,6 +102,15 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
+ * 悬浮底栏高度与内容区统一底部避让常量（60dp 底栏 + 14dp 底距 + 14dp 间距 = 88dp），
+ * 确保短信、电话、配置、日志四页底部到底栏的视觉间距 100% 一致。
+ */
+val LiquidDockHeight = 60.dp
+val LiquidDockBottomMargin = 14.dp
+val LiquidDockContentGap = 14.dp
+val LiquidDockBottomClearance = LiquidDockHeight + LiquidDockBottomMargin + LiquidDockContentGap
+
+/**
  * 固定 4 Tab 悬浮液态玻璃底栏（结构 1）：
  * - 四页总宽与 4 个 Tab 坐标 100% 恒定零位移
  * - 按住/拖动瞬间溢出底栏上下边界，膨胀为透明凸透镜液态水滴
@@ -211,7 +220,7 @@ private fun LiquidGlassDockCore(
     val density = LocalDensity.current
     val view = LocalView.current
 
-    val dockHeightDp = 60.dp
+    val dockHeightDp = LiquidDockHeight
     val dockPadDp = 5.dp
     val overflowPadDp = 18.dp
     val dockHeightPx = with(density) { dockHeightDp.toPx() }

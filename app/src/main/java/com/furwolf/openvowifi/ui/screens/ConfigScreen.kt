@@ -88,6 +88,7 @@ import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
 import com.furwolf.openvowifi.sim.SimAidResolver
 import com.furwolf.openvowifi.sim.UsimClientFactory
+import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
 import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
@@ -165,7 +166,7 @@ fun ConfigScreen(
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 116.dp + navBottom),
+                .padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = LiquidDockBottomClearance + navBottom),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // 通知权限提示（仅未授权时显示）
