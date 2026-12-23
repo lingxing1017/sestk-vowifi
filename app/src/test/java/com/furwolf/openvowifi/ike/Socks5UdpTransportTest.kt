@@ -55,9 +55,9 @@ class Socks5UdpTransportTest {
 
     @Test
     fun mergedEndpointParserHandlesHostPortIpv6AndSocksUri() {
-        val hp = Socks5ProxyConfig.parseEndpointInput("192.168.31.90:7890")
+        val hp = Socks5ProxyConfig.parseEndpointInput("127.0.0.1:7890")
         assertNull(hp.error)
-        assertEquals("192.168.31.90", hp.config?.cleanHost)
+        assertEquals("127.0.0.1", hp.config?.cleanHost)
         assertEquals(7890, hp.config?.port)
         assertFalse(hp.extractedCredentials)
 

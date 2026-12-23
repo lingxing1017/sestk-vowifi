@@ -77,7 +77,7 @@ data class Socks5ProxyConfig(
         /**
          * 统一解析单行代理输入，兼容：
          * - `socks5://[user[:pass]@]host[:port]` / `socks5h://...`
-         * - `host:port`（如 `192.168.31.90:7890`、`uk.proxy.com:10808`）
+         * - `host:port`（如 `127.0.0.1:7890`、`uk.proxy.com:10808`）
          * - `[ipv6]:port`（如 `[::1]:7890`）
          * - 纯主机或纯 IPv6（默认端口 1080）
          */
@@ -89,7 +89,7 @@ data class Socks5ProxyConfig(
         ): EndpointParseResult {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) {
-                return EndpointParseResult(error = "请输入代理地址，例如 192.168.31.90:7890")
+                return EndpointParseResult(error = "请输入代理地址，例如 127.0.0.1:7890")
             }
             if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
                 return EndpointParseResult(error = "HTTP 代理不支持 UDP，请使用 SOCKS5 代理")

@@ -1309,7 +1309,7 @@ private fun Socks5ProxyDialog(
                             endpointInput = raw
                         }
                     },
-                    placeholder = "192.168.31.90:7890",
+                    placeholder = "127.0.0.1:7890",
                     keyboardType = KeyboardType.Uri
                 )
 
