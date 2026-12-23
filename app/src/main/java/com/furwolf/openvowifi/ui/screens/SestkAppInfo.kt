@@ -206,7 +206,7 @@ internal fun CardSetupDialog(signingFingerprints: List<String>, onDismiss: () ->
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(glass.accent)
+                    .background(glass.accentFill)
                     .clickable(onClick = onDismiss)
                     .padding(horizontal = 18.dp, vertical = 9.dp)
             ) {

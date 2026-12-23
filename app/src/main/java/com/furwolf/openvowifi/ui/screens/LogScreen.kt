@@ -115,8 +115,8 @@ fun LogScreen(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(glass.accent)
-                        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.26f)), CircleShape)
+                        .background(glass.accentFill)
+                        .border(BorderStroke(1.dp, Color.White.copy(alpha = if (glass.isDark) 0.18f else 0.26f)), CircleShape)
                         .clickable {
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             onCopyAll()

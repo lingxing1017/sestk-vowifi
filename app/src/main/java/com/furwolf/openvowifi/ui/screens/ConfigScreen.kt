@@ -1017,9 +1017,9 @@ private fun GlassPillButton(
     modifier: Modifier = Modifier
 ) {
     val glass = LiquidGlassTheme.colors
-    val bg = if (primary) glass.accent else glass.keyBg
+    val bg = if (primary) glass.accentFill else glass.keyBg
     val fg = if (primary) glass.onAccent else glass.fg
-    val borderColor = if (primary) Color.White.copy(alpha = 0.28f) else glass.rimTop
+    val borderColor = if (primary) Color.White.copy(alpha = if (glass.isDark) 0.18f else 0.28f) else glass.rimTop
 
     Box(
         contentAlignment = Alignment.Center,
@@ -1179,7 +1179,7 @@ private fun LiquidGlassSwitch(
 ) {
     val glass = LiquidGlassTheme.colors
     val trackColor by animateColorAsState(
-        targetValue = if (checked) glass.accent else glass.rimSubtle,
+        targetValue = if (checked) glass.accentFill else glass.rimSubtle,
         animationSpec = tween(180),
         label = "switchTrack"
     )
@@ -1386,7 +1386,7 @@ private fun Socks5ProxyDialog(
                         checked = needAuth,
                         onCheckedChange = { needAuth = it },
                         colors = CheckboxDefaults.colors(
-                            checkedColor = glass.accent,
+                            checkedColor = glass.accentFill,
                             checkmarkColor = glass.onAccent
                         )
                     )
@@ -1493,7 +1493,7 @@ private fun Socks5ProxyDialog(
                             .height(36.dp)
                             .alpha(if (validConfig != null) 1f else 0.42f)
                             .clip(CircleShape)
-                            .background(glass.accent)
+                            .background(glass.accentFill)
                             .clickable(enabled = validConfig != null) { validConfig?.let(onSave) }
                             .padding(horizontal = 18.dp)
                     ) {
@@ -1549,7 +1549,7 @@ private fun ConnectionHelpDialog(onDismiss: () -> Unit) {
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(glass.accent)
+                    .background(glass.accentFill)
                     .clickable(onClick = onDismiss)
                     .padding(horizontal = 18.dp, vertical = 9.dp)
             ) {

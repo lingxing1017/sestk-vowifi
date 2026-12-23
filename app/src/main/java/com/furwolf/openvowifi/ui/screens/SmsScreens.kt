@@ -815,12 +815,12 @@ fun SmsFloatingSheet(
                     .shadow(
                         elevation = if (canSend) 10.dp else 0.dp,
                         shape = CircleShape,
-                        ambientColor = glass.accent.copy(alpha = 0.42f),
-                        spotColor = glass.accent.copy(alpha = 0.42f)
+                        ambientColor = glass.accentFill.copy(alpha = 0.42f),
+                        spotColor = glass.accentFill.copy(alpha = 0.42f)
                     )
                     .clip(CircleShape)
-                    .background(glass.accent)
-                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)), CircleShape)
+                    .background(glass.accentFill)
+                    .border(BorderStroke(1.dp, Color.White.copy(alpha = if (glass.isDark) 0.20f else 0.35f)), CircleShape)
                     .clickable(enabled = canSend, onClick = ::submitMessage)
             ) {
                 Icon(
@@ -863,12 +863,12 @@ private fun LiquidChatBubble(
                     .shadow(
                         elevation = 8.dp,
                         shape = bubbleShape,
-                        ambientColor = glass.accent.copy(alpha = if (glass.isDark) 0.25f else 0.30f),
-                        spotColor = glass.accent.copy(alpha = if (glass.isDark) 0.25f else 0.30f)
+                        ambientColor = glass.accentFill.copy(alpha = if (glass.isDark) 0.28f else 0.30f),
+                        spotColor = glass.accentFill.copy(alpha = if (glass.isDark) 0.28f else 0.30f)
                     )
                     .clip(bubbleShape)
-                    .background(glass.accent)
-                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)), bubbleShape)
+                    .background(glass.accentFill)
+                    .border(BorderStroke(1.dp, Color.White.copy(alpha = if (glass.isDark) 0.16f else 0.24f)), bubbleShape)
                     .combinedClickable(
                         onClick = { onCopyText("短信正文", msg.body) },
                         onLongClick = { onCopyText("短信正文", msg.body) }

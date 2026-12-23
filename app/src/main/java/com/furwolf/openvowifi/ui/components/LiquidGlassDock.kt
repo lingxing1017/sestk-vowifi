@@ -821,7 +821,7 @@ fun LiquidGlassFab(
 ) {
     val glass = LiquidGlassTheme.colors
     val containerColor by animateColorAsState(
-        targetValue = if (neutralGlass) glass.keyBg else glass.accent,
+        targetValue = if (neutralGlass) glass.keyBg else glass.accentFill,
         animationSpec = tween(200),
         label = "fabContainer"
     )
@@ -835,7 +835,7 @@ fun LiquidGlassFab(
         animationSpec = tween(200),
         label = "fabShadow"
     )
-    val borderColor = if (neutralGlass) glass.rimTop else Color.White.copy(alpha = 0.45f)
+    val borderColor = if (neutralGlass) glass.rimTop else Color.White.copy(alpha = if (glass.isDark) 0.24f else 0.45f)
 
     AnimatedVisibility(
         visible = visible,
@@ -850,8 +850,8 @@ fun LiquidGlassFab(
                 .shadow(
                     elevation = shadowDp,
                     shape = CircleShape,
-                    ambientColor = if (glass.isDark) Color.Black.copy(alpha = 0.55f) else glass.accent.copy(alpha = 0.42f),
-                    spotColor = if (glass.isDark) Color.Black.copy(alpha = 0.55f) else glass.accent.copy(alpha = 0.42f)
+                    ambientColor = if (glass.isDark) glass.accentFill.copy(alpha = 0.45f) else glass.accentFill.copy(alpha = 0.42f),
+                    spotColor = if (glass.isDark) glass.accentFill.copy(alpha = 0.45f) else glass.accentFill.copy(alpha = 0.42f)
                 )
                 .clip(CircleShape)
                 .background(containerColor, CircleShape)
