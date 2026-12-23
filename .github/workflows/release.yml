@@ -4,25 +4,43 @@ on:
   push:
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing SemVer tag to build (e.g. v2.4.0)'
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  build:
+    name: Test & Build Unsigned APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag_meta.outputs.tag }}
+      version_name: ${{ steps.tag_meta.outputs.version_name }}
+      is_prerelease: ${{ steps.tag_meta.outputs.is_prerelease }}
+      unsigned_apk_name: ${{ steps.artifact.outputs.unsigned_apk_name }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
       - name: Validate tag format & detect prerelease
         id: tag_meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${REF_NAME}"
+          fi
           echo "Detected tag: ${TAG}"
 
           if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -41,11 +59,17 @@ jobs:
           echo "is_prerelease=${IS_PRERELEASE}" >> "${GITHUB_OUTPUT}"
           echo "version_name=${VERSION_NAME}, is_prerelease=${IS_PRERELEASE}"
 
-      - name: Set up JDK 21
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.tag_meta.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '17'
 
       - name: Accept Android SDK licenses
         shell: bash
@@ -61,14 +85,18 @@ jobs:
           gradle-version: wrapper
 
       - name: Test and build unsigned SESTK VoWiFi APK
+        env:
+          VERSION_NAME: ${{ steps.tag_meta.outputs.version_name }}
         shell: bash
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease -PappVersionName="${{ steps.tag_meta.outputs.version_name }}" --no-daemon
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease -PappVersionName="${VERSION_NAME}" --no-daemon
 
-      - name: Prepare release artifacts
+      - name: Stage unsigned APK
         id: artifact
+        env:
+          TAG: ${{ steps.tag_meta.outputs.tag }}
         shell: bash
         run: |
-          TAG="${{ steps.tag_meta.outputs.tag }}"
+          set -euo pipefail
           SRC_APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' | head -n 1)"
           if [ -z "${SRC_APK}" ]; then
             SRC_APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
@@ -78,34 +106,175 @@ jobs:
             exit 1
           fi
 
+          mkdir -p unsigned-artifacts
+          APK_NAME="SESTK-VoWiFi-${TAG}-unsigned.apk"
+          cp "${SRC_APK}" "unsigned-artifacts/${APK_NAME}"
+          echo "unsigned_apk_name=${APK_NAME}" >> "${GITHUB_OUTPUT}"
+          ls -lh unsigned-artifacts
+
+      - name: Upload unsigned APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-apk
+          path: unsigned-artifacts/*.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Sign & Create Draft Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download unsigned APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-apk
+          path: input-artifacts
+
+      - name: Set up JDK 17 for apksigner
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Sign APK (when secrets configured) & generate checksum
+        id: sign
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          UNSIGNED_APK_NAME: ${{ needs.build.outputs.unsigned_apk_name }}
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SIGNING_STOREPASS: ${{ secrets.SIGNING_STOREPASS }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEYPASS: ${{ secrets.SIGNING_KEYPASS }}
+          SIGNING_EXPECT_CERT_SHA1: ${{ secrets.SIGNING_EXPECT_CERT_SHA1 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC_APK="input-artifacts/${UNSIGNED_APK_NAME}"
+          test -f "${SRC_APK}"
           mkdir -p release-artifacts
-          OUT_APK="release-artifacts/SESTK-VoWiFi-${TAG}-unsigned.apk"
-          cp "${SRC_APK}" "${OUT_APK}"
-          (cd release-artifacts && sha256sum "SESTK-VoWiFi-${TAG}-unsigned.apk" > "SESTK-VoWiFi-${TAG}-unsigned.apk.sha256")
+
+          if [ -z "${SIGNING_KEYSTORE_B64:-}" ]; then
+            OUT_NAME="SESTK-VoWiFi-${TAG}-unsigned.apk"
+            cp "${SRC_APK}" "release-artifacts/${OUT_NAME}"
+            (cd release-artifacts && sha256sum "${OUT_NAME}" > "${OUT_NAME}.sha256")
+            echo "signed=false" >> "${GITHUB_OUTPUT}"
+            echo "apk_name=${OUT_NAME}" >> "${GITHUB_OUTPUT}"
+            ls -lh release-artifacts
+            exit 0
+          fi
+
+          if [ -z "${SIGNING_STOREPASS:-}" ] || [ -z "${SIGNING_KEY_ALIAS:-}" ]; then
+            echo "::error::SIGNING_KEYSTORE_B64 is set, but SIGNING_STOREPASS or SIGNING_KEY_ALIAS is missing"
+            exit 1
+          fi
+
+          export SIGNING_KEYPASS="${SIGNING_KEYPASS:-${SIGNING_STOREPASS}}"
+
+          BUILD_TOOLS_DIR=""
+          for d in $(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -Vr); do
+            if [ -x "${d}/zipalign" ] && [ -x "${d}/apksigner" ]; then
+              BUILD_TOOLS_DIR="${d}"
+              break
+            fi
+          done
+          if [ -z "${BUILD_TOOLS_DIR}" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" >/dev/null
+            BUILD_TOOLS_DIR="${ANDROID_HOME}/build-tools/36.0.0"
+          fi
+          echo "Using Android build-tools: ${BUILD_TOOLS_DIR}"
+
+          KEYSTORE_FILE="$(mktemp "${RUNNER_TEMP}/sestk-keystore.XXXXXXXX")"
+          ALIGNED_APK="$(mktemp "${RUNNER_TEMP}/sestk-aligned.XXXXXXXX.apk")"
+          trap 'rm -f "${KEYSTORE_FILE}" "${ALIGNED_APK}"' EXIT
+          chmod 600 "${KEYSTORE_FILE}"
+
+          printf '%s' "${SIGNING_KEYSTORE_B64}" | tr -d '[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+
+          OUT_NAME="SESTK-VoWiFi-${TAG}-signed.apk"
+          OUT_APK="release-artifacts/${OUT_NAME}"
+
+          ZIPALIGN_HELP="$("${BUILD_TOOLS_DIR}/zipalign" -h 2>&1 || true)"
+          if printf '%s' "${ZIPALIGN_HELP}" | grep -q -- '-P'; then
+            "${BUILD_TOOLS_DIR}/zipalign" -f -P 16 4 "${SRC_APK}" "${ALIGNED_APK}"
+            ZIPALIGN_CHECK_ARGS=(-c -P 16 4)
+          else
+            "${BUILD_TOOLS_DIR}/zipalign" -f 4 "${SRC_APK}" "${ALIGNED_APK}"
+            ZIPALIGN_CHECK_ARGS=(-c 4)
+          fi
+
+          "${BUILD_TOOLS_DIR}/apksigner" sign \
+            --ks "${KEYSTORE_FILE}" \
+            --ks-key-alias "${SIGNING_KEY_ALIAS}" \
+            --ks-pass env:SIGNING_STOREPASS \
+            --key-pass env:SIGNING_KEYPASS \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --v4-signing-enabled false \
+            --out "${OUT_APK}" \
+            "${ALIGNED_APK}"
+
+          "${BUILD_TOOLS_DIR}/zipalign" "${ZIPALIGN_CHECK_ARGS[@]}" "${OUT_APK}"
+          VERIFIED="$("${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${OUT_APK}")"
+          CERT_SHA1="$(awk '/^Signer #1 certificate SHA-1 digest:/ { print toupper($NF) }' <<< "${VERIFIED}")"
+          if [ -z "${CERT_SHA1}" ]; then
+            echo "::error::Failed to read signer SHA-1 digest from verified APK"
+            exit 1
+          fi
+
+          if [ -n "${SIGNING_EXPECT_CERT_SHA1:-}" ]; then
+            EXPECTED="$(printf '%s' "${SIGNING_EXPECT_CERT_SHA1}" | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]')"
+            if [ "${CERT_SHA1}" != "${EXPECTED}" ]; then
+              echo "::error::Signed APK SHA-1 (${CERT_SHA1}) does not match SIGNING_EXPECT_CERT_SHA1 (${EXPECTED})"
+              exit 1
+            fi
+          fi
+
+          (cd release-artifacts && sha256sum "${OUT_NAME}" > "${OUT_NAME}.sha256")
+          echo "signed=true" >> "${GITHUB_OUTPUT}"
+          echo "apk_name=${OUT_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "cert_sha1=${CERT_SHA1}" >> "${GITHUB_OUTPUT}"
+          echo "Signed APK certificate SHA-1: ${CERT_SHA1}"
           ls -lh release-artifacts
 
       - name: Create Draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
+          APK_NAME: ${{ steps.sign.outputs.apk_name }}
+          CERT_SHA1: ${{ steps.sign.outputs.cert_sha1 }}
         shell: bash
         run: |
-          TAG="${{ steps.tag_meta.outputs.tag }}"
-          IS_PRERELEASE="${{ steps.tag_meta.outputs.is_prerelease }}"
-
+          set -euo pipefail
           EXTRA_FLAGS=()
           if [ "${IS_PRERELEASE}" = "true" ]; then
             EXTRA_FLAGS+=(--prerelease)
           fi
 
-          NOTES_FILE="release-notes.md"
-          cat <<EOF > "${NOTES_FILE}"
-          > **注意**：本安装包为**未签名（unsigned）** Release 产物，安装前请先使用您的 eUICC/SIM 卡 ARA-M 所授权的证书对 APK 进行签名。
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          if [ "${SIGNED}" = "true" ]; then
+            cat <<EOF > "${NOTES_FILE}"
+          - **APK 签名证书 SHA-1（OMAPI ARA-M）**：\`${CERT_SHA1}\`
+          - 同一签名证书升级时无需重写卡内 ARA-M；USB OTG CCID 模式无需 ARA-M。
 
           EOF
+          else
+            cat <<EOF > "${NOTES_FILE}"
+          > **注意**：本安装包为**未签名（unsigned）** Release 产物（尚未配置仓库签名 Secrets），安装前请先使用您的 eUICC/SIM 卡 ARA-M 所授权的证书对 APK 进行签名。
+
+          EOF
+          fi
 
           gh release create "${TAG}" \
-            release-artifacts/SESTK-VoWiFi-"${TAG}"-unsigned.apk \
-            release-artifacts/SESTK-VoWiFi-"${TAG}"-unsigned.apk.sha256 \
+            "release-artifacts/${APK_NAME}" \
+            "release-artifacts/${APK_NAME}.sha256" \
+            --repo "${GITHUB_REPOSITORY}" \
             --draft \
             "${EXTRA_FLAGS[@]}" \
             --title "SESTK-VoWiFi ${TAG}" \
