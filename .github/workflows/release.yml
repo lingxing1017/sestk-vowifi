@@ -1,4 +1,4 @@
-name: Build & Draft Release
+name: Build & Release
 
 on:
   push:
@@ -121,7 +121,7 @@ jobs:
           retention-days: 1
 
   release:
-    name: Sign & Create Draft Release
+    name: Sign & Publish Release
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -253,7 +253,7 @@ jobs:
           echo "Signed APK certificate SHA-1: ${CERT_SHA1}"
           ls -lh release-artifacts
 
-      - name: Create Draft GitHub Release
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.build.outputs.tag }}
@@ -277,6 +277,7 @@ jobs:
 
           EOF
           else
+            EXTRA_FLAGS+=(--draft)
             cat <<EOF > "${NOTES_FILE}"
           > **注意**：本安装包为**未签名（unsigned）** Release 产物（尚未配置仓库签名 Secrets），安装前请先使用您的 eUICC/SIM 卡 ARA-M 所授权的证书对 APK 进行签名。
 
@@ -287,8 +288,7 @@ jobs:
             "release-artifacts/${APK_NAME}" \
             "release-artifacts/${APK_NAME}.sha256" \
             --repo "${GITHUB_REPOSITORY}" \
-            --draft \
-            "${EXTRA_FLAGS[@]}" \
+            ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
             --title "SESTK-VoWiFi ${TAG}" \
             --notes-file "${NOTES_FILE}" \
             --generate-notes
