@@ -65,7 +65,7 @@ fun LogScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp + navBottom),
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 88.dp + navBottom),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // 顶部轻透液态玻璃控制胶囊行
@@ -132,7 +132,7 @@ fun LogScreen(
             }
         }
 
-        // 深海烟熏半透明玻璃终端面板（底部延伸至悬浮底栏下方，列表预留底栏避让内边距）
+        // 深海烟熏半透明玻璃终端面板（底部完整收于悬浮底栏上方，留出清晰间距与圆角）
         val terminalShape = RoundedCornerShape(24.dp)
         val topGleam = Brush.verticalGradient(
             colorStops = arrayOf(
@@ -161,21 +161,14 @@ fun LogScreen(
                     color = Color(0xFFE2ECF8).copy(alpha = 0.55f),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(bottom = 72.dp)
+                    modifier = Modifier.align(Alignment.Center)
                 )
             } else {
                 SelectionContainer {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 14.dp,
-                            end = 14.dp,
-                            top = 14.dp,
-                            bottom = 86.dp
-                        ),
+                        contentPadding = PaddingValues(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         itemsIndexed(lines) { _, line ->
