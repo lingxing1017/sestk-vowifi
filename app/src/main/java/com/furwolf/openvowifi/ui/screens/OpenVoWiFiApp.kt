@@ -329,7 +329,6 @@ fun OpenVoWiFiApp(
                                     currentTab = currentTab,
                                     connState = state.connState,
                                     statusText = state.statusText,
-                                    lastConnError = state.lastConnError,
                                     phoneLabel = state.phoneLabel,
                                     onStatusCapsuleClick = {
                                         if (state.connState == VoWiFiForegroundService.ConnState.OFFLINE) {
@@ -833,9 +832,10 @@ private fun ConnectionErrorGlassBanner(
             Text(
                 text = errorText,
                 fontSize = 12.sp,
+                lineHeight = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = glass.fg,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -880,7 +880,6 @@ private fun LiquidGlassTopBar(
     currentTab: Int,
     connState: VoWiFiForegroundService.ConnState,
     statusText: String,
-    lastConnError: String?,
     phoneLabel: String,
     onStatusCapsuleClick: () -> Unit,
     onTitleClick: (() -> Unit)? = null
@@ -893,12 +892,11 @@ private fun LiquidGlassTopBar(
         1 -> "电话"
         else -> "配置"
     }
-    val hasOfflineError = connState == VoWiFiForegroundService.ConnState.OFFLINE && !lastConnError.isNullOrBlank()
     val subtitle = when (connState) {
         VoWiFiForegroundService.ConnState.ONLINE -> phoneLabel.ifBlank { "IMS 已注册" }
         VoWiFiForegroundService.ConnState.CONNECTING ->
             statusText.takeIf { it.isNotBlank() && it != "未上线" } ?: "正在连接…"
-        VoWiFiForegroundService.ConnState.OFFLINE -> lastConnError?.takeIf { it.isNotBlank() } ?: "离线"
+        VoWiFiForegroundService.ConnState.OFFLINE -> "离线"
     }
     val capsuleLabel = when (connState) {
         VoWiFiForegroundService.ConnState.ONLINE -> "已上线"
@@ -941,7 +939,7 @@ private fun LiquidGlassTopBar(
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
-                    color = if (hasOfflineError) glass.dangerOnSoft else glass.muted,
+                    color = glass.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
