@@ -549,7 +549,6 @@ fun GlassCard(
     } else {
         Brush.verticalGradient(listOf(borderColorTop, borderColorBottom))
     }
-    val effectiveShadow = if (!glass.isDark && shadowElevation == 0.dp) 3.dp else shadowElevation
     val sheenBrush = Brush.verticalGradient(
         colorStops = arrayOf(
             0.0f to glass.topSheen,
@@ -560,12 +559,12 @@ fun GlassCard(
     Box(
         modifier = modifier
             .then(
-                if (effectiveShadow > 0.dp) {
+                if (shadowElevation > 0.dp) {
                     Modifier.shadow(
-                        elevation = effectiveShadow,
+                        elevation = shadowElevation,
                         shape = shape,
-                        ambientColor = glass.shadowAmbient.copy(alpha = if (glass.isDark) 0.45f else 0.12f),
-                        spotColor = glass.shadowAmbient.copy(alpha = if (glass.isDark) 0.45f else 0.12f)
+                        ambientColor = glass.shadowAmbient.copy(alpha = if (glass.isDark) 0.45f else 0.14f),
+                        spotColor = glass.shadowAmbient.copy(alpha = if (glass.isDark) 0.45f else 0.14f)
                     )
                 } else {
                     Modifier

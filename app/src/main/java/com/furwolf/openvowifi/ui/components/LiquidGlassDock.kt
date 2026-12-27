@@ -842,7 +842,7 @@ fun LiquidGlassFab(
         label = "fabContent"
     )
     val shadowDp by animateDpAsState(
-        targetValue = if (neutralGlass) (if (glass.isDark) 0.dp else 2.dp) else 12.dp,
+        targetValue = if (neutralGlass) 0.dp else 12.dp,
         animationSpec = tween(200),
         label = "fabShadow"
     )

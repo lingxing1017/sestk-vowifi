@@ -959,7 +959,6 @@ private fun LiquidChatBubble(
             GlassCard(
                 shape = bubbleShape,
                 containerColor = glass.incomingBubbleBg,
-                shadowElevation = if (glass.isDark) 0.dp else 2.dp,
                 modifier = Modifier
                     .widthIn(max = 296.dp)
                     .clip(bubbleShape)

@@ -1111,7 +1111,6 @@ private fun GlassPillButton(
         modifier = modifier
             .height(40.dp)
             .alpha(if (enabled) 1f else 0.42f)
-            .shadow(if (!primary && !glass.isDark && enabled) 2.dp else 0.dp, CircleShape)
             .clip(CircleShape)
             .background(bg)
             .border(BorderStroke(1.dp, borderColor), CircleShape)

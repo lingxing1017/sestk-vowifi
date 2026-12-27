@@ -567,7 +567,6 @@ fun DialpadGlassSheet(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(40.dp)
-                                .shadow(if (glass.isDark) 0.dp else 2.dp, CircleShape)
                                 .clip(CircleShape)
                                 .background(glass.keyBg)
                                 .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
@@ -618,7 +617,6 @@ fun DialpadGlassSheet(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(54.dp)
-                                    .shadow(if (glass.isDark) 0.dp else 2.dp, CircleShape)
                                     .clip(CircleShape)
                                     .background(glass.keyBg)
                                     .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
@@ -675,7 +673,6 @@ fun DialpadGlassSheet(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(56.dp)
-                        .shadow(if (glass.isDark) 0.dp else 2.dp, CircleShape)
                         .clip(CircleShape)
                         .background(glass.keyBg)
                         .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
