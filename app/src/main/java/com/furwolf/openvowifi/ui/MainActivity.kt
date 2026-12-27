@@ -9,9 +9,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -56,6 +58,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     private var afterMicrophoneGrant: (() -> Unit)? = null
     private var pendingUsbAction: (() -> Unit)? = null
     private var socks5ProbeSeq: Long = 0L
+    private val permPrefs by lazy { getSharedPreferences("vowifi_perm_prefs", Context.MODE_PRIVATE) }
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -125,21 +128,25 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     private val actions = object : OpenVoWiFiActions {
         override fun onSelectTab(tab: Int) {
+            val safeTab = tab.coerceIn(0, 2)
             uiState = uiState.copy(
-                currentTab = tab,
-                smsComposeOpen = if (tab != 0) false else uiState.smsComposeOpen,
-                composeMatchedPeer = if (tab != 0) null else uiState.composeMatchedPeer,
-                composeMatchedMessages = if (tab != 0) emptyList() else uiState.composeMatchedMessages
+                currentTab = safeTab,
+                smsComposeOpen = if (safeTab != 0) false else uiState.smsComposeOpen,
+                composeMatchedPeer = if (safeTab != 0) null else uiState.composeMatchedPeer,
+                composeMatchedMessages = if (safeTab != 0) emptyList() else uiState.composeMatchedMessages
             )
-            if (tab == 0) refreshSmsData()
-            if (tab == 1) refreshCallLogs()
-            if (tab == 3) refreshLogs()
+            if (safeTab == 0) refreshSmsData()
+            if (safeTab == 1) refreshCallLogs()
         }
 
         override fun onToggleOnline(renderedState: VoWiFiForegroundService.ConnState) {
             if (renderedState != VoWiFiForegroundService.currentState) return
             when (renderedState) {
                 VoWiFiForegroundService.ConnState.OFFLINE -> {
+                    // UI-017: 首次点击上线时顺带触发通知权限（避免冷启动直弹）
+                    maybePromptNotifPermissionOnce()
+                    VoWiFiForegroundService.dismissLastError()
+                    uiState = uiState.copy(lastConnError = null)
                     repo.saveConfig(uiState.config)
                     ensureUsbPermissionOrRun {
                         VoWiFiForegroundService.startOnline(this@MainActivity)
@@ -149,6 +156,23 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                     VoWiFiForegroundService.stopOnline(this@MainActivity)
                 }
             }
+        }
+
+        override fun onDismissConnError() {
+            VoWiFiForegroundService.dismissLastError()
+            uiState = uiState.copy(lastConnError = null)
+        }
+
+        override fun onOpenLogSheet() {
+            uiState = uiState.copy(
+                logSheetOpen = true,
+                logLines = VoWiFiForegroundService.getLogLinesSnapshot(),
+                logSeq = VoWiFiForegroundService.logSeq
+            )
+        }
+
+        override fun onCloseLogSheet() {
+            uiState = uiState.copy(logSheetOpen = false)
         }
 
         override fun onOpenChat(peer: String) {
@@ -204,7 +228,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         override fun onSendSms(peer: String, text: String): Boolean {
             val svc = VoWiFiForegroundService.instance
             if (svc == null || VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.ONLINE) {
-                Toast.makeText(this@MainActivity, "请先点击右上角状态胶囊上线", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "请先点击右上角「上线」", Toast.LENGTH_SHORT).show()
                 return false
             }
             val targetPeer = SmsPeerMatcher.findMatchingPeer(
@@ -359,21 +383,34 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
 
         override fun onRequestNotifPermission() {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+            val perm = Manifest.permission.POST_NOTIFICATIONS
+            val askedBefore = permPrefs.getBoolean("asked_notif", false)
+            if (askedBefore && !shouldShowRequestPermissionRationale(perm)) {
+                openAppNotificationSettings()
+            } else {
+                permPrefs.edit().putBoolean("asked_notif", true).apply()
+                notifPermLauncher.launch(perm)
             }
         }
 
         override fun onRequestMicPermission() {
-            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            val perm = Manifest.permission.RECORD_AUDIO
+            val askedBefore = permPrefs.getBoolean("asked_mic", false)
+            if (askedBefore && !shouldShowRequestPermissionRationale(perm)) {
+                openAppDetailsSettings()
+            } else {
+                permPrefs.edit().putBoolean("asked_mic", true).apply()
+                micPermLauncher.launch(perm)
+            }
         }
 
         override fun onClearLogs() {
             VoWiFiForegroundService.clearLogs()
-            uiState = uiState.copy(logLines = emptyList())
+            uiState = uiState.copy(logLines = emptyList(), logSeq = VoWiFiForegroundService.logSeq)
         }
 
-        override fun onCopyText(label: String, text: String) {
+        override fun onCopyText(label: String, text: String, showBanner: Boolean) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = ClipData.newPlainText(label, text)
             if (label.contains("验证码") || label.contains("短信")) {
@@ -382,7 +419,12 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                 }
             }
             cm.setPrimaryClip(clip)
-            Toast.makeText(this@MainActivity, "已复制$label", Toast.LENGTH_SHORT).show()
+            if (showBanner) {
+                uiState = uiState.copy(
+                    glassBannerText = "已复制$label",
+                    glassBannerSeq = uiState.glassBannerSeq + 1L
+                )
+            }
         }
     }
 
@@ -419,12 +461,6 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         handleIncomingIntent(intent)
         syncAllFromService()
         refreshPermissions()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
 
         if (VoWiFiForegroundService.currentState == VoWiFiForegroundService.ConnState.OFFLINE) {
             val isUsb = UsimClientFactory.isUsbMode(uiState.config.readerMode)
@@ -484,6 +520,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             uiState = uiState.copy(
                 connState = state,
                 statusText = statusText,
+                lastConnError = VoWiFiForegroundService.lastErrorText,
                 phoneLabel = phoneLabel,
                 learnedSmsc = VoWiFiForegroundService.currentLearnedSmsc
             )
@@ -492,7 +529,10 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     override fun onLogAppended(line: String) {
         runOnUiThread {
-            uiState = uiState.copy(logLines = VoWiFiForegroundService.getLogLinesSnapshot())
+            uiState = uiState.copy(
+                logLines = VoWiFiForegroundService.getLogLinesSnapshot(),
+                logSeq = VoWiFiForegroundService.logSeq
+            )
         }
     }
 
@@ -599,6 +639,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         uiState = uiState.copy(
             connState = VoWiFiForegroundService.currentState,
             statusText = VoWiFiForegroundService.currentStatusText,
+            lastConnError = VoWiFiForegroundService.lastErrorText,
             phoneLabel = VoWiFiForegroundService.currentPhoneLabel,
             learnedSmsc = VoWiFiForegroundService.currentLearnedSmsc,
             activeCall = call,
@@ -609,7 +650,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             chatMessages = if (peer != null) repo.getMessages(peer) else emptyList(),
             totalUnread = repo.getTotalUnreadCount(),
             callLogs = callLogRepo.getCallLogs(),
-            logLines = VoWiFiForegroundService.getLogLinesSnapshot()
+            logLines = VoWiFiForegroundService.getLogLinesSnapshot(),
+            logSeq = VoWiFiForegroundService.logSeq
         )
     }
 
@@ -639,6 +681,32 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         } else true
         val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         uiState = uiState.copy(hasNotifPermission = notifOk, hasMicPermission = micOk)
+    }
+
+    private fun maybePromptNotifPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val perm = Manifest.permission.POST_NOTIFICATIONS
+        if (checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED) return
+        if (!permPrefs.getBoolean("asked_notif", false)) {
+            permPrefs.edit().putBoolean("asked_notif", true).apply()
+            notifPermLauncher.launch(perm)
+        }
+    }
+
+    private fun openAppNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        }
+        runCatching { startActivity(intent) }.onFailure { openAppDetailsSettings() }
+    }
+
+    private fun openAppDetailsSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+        runCatching { startActivity(intent) }
     }
 
     private fun requestShizukuAidDiscovery() {
@@ -779,7 +847,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                         runOnUiThread {
                             uiState = uiState.copy(
                                 cardInfoText = if (isUsb) {
-                                    "❌ USB OTG 读卡器连接失败（请检查手机 OTG 开关、USB 授权与 SIM 卡接触，详见「日志」）"
+                                    "❌ USB OTG 读卡器连接失败（请检查手机 OTG 开关、USB 授权与 SIM 卡接触，详见「查看日志」）"
                                 } else {
                                     "❌ OMAPI 连接失败（请确认应用签名已获卡片 ARA-M 授权，或检查高级参数中的完整 USIM AID）"
                                 }
@@ -826,7 +894,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         val cfg = uiState.config
         repo.saveConfig(cfg)
         VoWiFiForegroundService.clearLogs()
-        uiState = uiState.copy(currentTab = 3, logLines = emptyList())
+        uiState = uiState.copy(logSheetOpen = true, logLines = emptyList(), logSeq = VoWiFiForegroundService.logSeq)
         Thread {
             try {
                 UsimClientFactory.create(applicationContext, cfg.readerMode).use { usim ->
@@ -907,7 +975,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         val cfg = uiState.config
         repo.saveConfig(cfg)
         VoWiFiForegroundService.clearLogs()
-        uiState = uiState.copy(currentTab = 3, logLines = emptyList())
+        uiState = uiState.copy(logSheetOpen = true, logLines = emptyList(), logSeq = VoWiFiForegroundService.logSeq)
         Thread {
             try {
                 SimProbeEngine(applicationContext).runAllProbes(
@@ -923,12 +991,12 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     private fun runTestEnvelope(plmn: String) {
         if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.OFFLINE) {
-            Toast.makeText(this, "请先断开在线服务再测试 ENVELOPE", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先断开在线服务再切换多 IMSI", Toast.LENGTH_SHORT).show()
             return
         }
         val cfg = uiState.config
         VoWiFiForegroundService.clearLogs()
-        uiState = uiState.copy(currentTab = 3, logLines = emptyList())
+        uiState = uiState.copy(logSheetOpen = true, logLines = emptyList(), logSeq = VoWiFiForegroundService.logSeq)
         Thread {
             try {
                 UsimClientFactory.create(applicationContext, cfg.readerMode).use { usim ->

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MarkChatRead
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
@@ -75,6 +76,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +94,7 @@ import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -124,7 +127,7 @@ private fun PeerAvatar(
 ) {
     val glass = LiquidGlassTheme.colors
     val bg = if (highlighted) glass.accentSoft else glass.skySoft
-    val fg = if (highlighted) glass.accent else glass.sky
+    val fg = if (highlighted) glass.accentOnSoft else glass.skyOnSoft
     val letter = remember(peer) { peer.firstOrNull { it.isLetter() }?.uppercaseChar() }
     val shortDigit = remember(peer) {
         if (letter == null && peer.isNotEmpty() && peer.length <= 6 && peer.all { it.isDigit() }) {
@@ -169,77 +172,128 @@ private fun PeerAvatar(
 fun SmsInboxScreen(
     conversations: List<ConversationSummary>,
     isOnline: Boolean,
+    hasNotifPermission: Boolean,
+    onRequestNotifPermission: () -> Unit,
     onOpenChat: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
-    onCopyText: (String, String) -> Unit
+    onCopyText: (String, String, Boolean) -> Unit
 ) {
     val glass = LiquidGlassTheme.colors
     var pendingDeletePeer by remember { mutableStateOf<String?>(null) }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (conversations.isEmpty()) {
-            Column(
+    Column(modifier = Modifier.fillMaxSize()) {
+        // UI-017: 未授通知权限时在短信页顶部展示轻量玻璃提示条（使用 WCAG 合规 warnFill）
+        if (!hasNotifPermission) {
+            GlassCard(
+                shape = RoundedCornerShape(18.dp),
+                containerColor = glass.warnBg,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 32.dp, end = 32.dp, bottom = LiquidDockBottomClearance + navBottom),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
-                GlassCard(
-                    shape = CircleShape,
-                    modifier = Modifier.size(68.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsActive,
+                        contentDescription = null,
+                        tint = glass.warnFill,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "开启通知权限，后台即时提醒新短信与验证码",
+                        fontSize = 12.sp,
+                        color = glass.fg,
+                        modifier = Modifier.weight(1f)
+                    )
                     Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(glass.warnFill)
+                            .clickable(onClick = onRequestNotifPermission)
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MarkChatRead,
-                            contentDescription = null,
-                            tint = glass.accent,
-                            modifier = Modifier.size(30.dp)
+                        Text(
+                            text = "开启",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = glass.onWarnFill
                         )
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    text = "暂无本地短信",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = glass.fg
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (isOnline) {
-                        "VoWiFi 已在线，收到新短信将自动弹出通知并显示在此处"
-                    } else {
-                        "点击右上角状态胶囊建立 VoWiFi 连接，即可在后台持续收发短信"
-                    },
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    color = glass.muted,
-                    textAlign = TextAlign.Center
-                )
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 4.dp,
-                    bottom = LiquidDockBottomClearance + navBottom
-                ),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(conversations, key = { it.peer }) { conv ->
-                    ConversationGlassCard(
-                        conv = conv,
-                        onClick = { onOpenChat(conv.peer) },
-                        onLongClick = { pendingDeletePeer = conv.peer },
-                        onCopyOtp = { otp -> onCopyText("验证码", otp) }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (conversations.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 32.dp, end = 32.dp, bottom = LiquidDockBottomClearance + navBottom),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    GlassCard(
+                        shape = CircleShape,
+                        modifier = Modifier.size(68.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MarkChatRead,
+                                contentDescription = null,
+                                tint = glass.accent,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "暂无本地短信",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = glass.fg
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (isOnline) {
+                            "VoWiFi 已在线，收到新短信将自动弹出通知并显示在此处"
+                        } else {
+                            "点击右上角「上线」建立 VoWiFi 连接，即可在后台持续收发短信"
+                        },
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = glass.muted,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 4.dp,
+                        bottom = LiquidDockBottomClearance + navBottom
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(conversations, key = { it.peer }) { conv ->
+                        ConversationGlassCard(
+                            conv = conv,
+                            onClick = { onOpenChat(conv.peer) },
+                            onLongClick = { pendingDeletePeer = conv.peer },
+                            onCopyOtp = { otp -> onCopyText("验证码", otp, false) }
+                        )
+                    }
                 }
             }
         }
@@ -274,7 +328,7 @@ fun SmsInboxScreen(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(glass.danger)
+                        .background(glass.dangerFill)
                         .clickable {
                             onDeleteConversation(target)
                             pendingDeletePeer = null
@@ -285,7 +339,7 @@ fun SmsInboxScreen(
                         text = "删除",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White
+                        color = glass.onDangerFill
                     )
                 }
             }
@@ -369,24 +423,34 @@ private fun ConversationGlassCard(
                     )
 
                     if (!otp.isNullOrBlank()) {
-                        // 列表级一键复制验证码胶囊
+                        // 列表级一键复制验证码胶囊（UI-022: 原地 1.2s 变 ✓ 已复制 + 触觉反馈）
+                        var otpCopyTick by remember(conv.peer, otp) { mutableIntStateOf(0) }
+                        var otpCopied by remember(conv.peer, otp) { mutableStateOf(false) }
+                        LaunchedEffect(otpCopyTick) {
+                            if (otpCopyTick > 0) {
+                                otpCopied = true
+                                delay(1200L)
+                                otpCopied = false
+                            }
+                        }
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(glass.accentSoft)
+                                .background(if (otpCopied) glass.onlineBg else glass.accentSoft)
                                 .clickable {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     onCopyOtp(otp)
+                                    otpCopyTick++
                                 }
                                 .padding(horizontal = 9.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = otp,
-                                fontFamily = FontFamily.Monospace,
+                                text = if (otpCopied) "✓ 已复制" else otp,
+                                fontFamily = if (otpCopied) FontFamily.Default else FontFamily.Monospace,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = glass.accent,
+                                color = if (otpCopied) glass.onlineFg else glass.accentOnSoft,
                                 maxLines = 1
                             )
                         }
@@ -395,12 +459,12 @@ private fun ConversationGlassCard(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(glass.danger)
+                                .background(glass.dangerFill)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = if (conv.unreadCount > 99) "99+" else conv.unreadCount.toString(),
-                                color = Color.White,
+                                color = glass.onDangerFill,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -430,12 +494,14 @@ fun SmsFloatingSheet(
     onDismiss: () -> Unit,
     onSendSms: (peer: String, text: String) -> Boolean,
     onCallPeer: (String) -> Unit,
-    onCopyText: (String, String) -> Unit,
+    onCopyText: (String, String, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val glass = LiquidGlassTheme.colors
     val context = LocalContext.current
+    val density = LocalDensity.current
     val view = LocalView.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
 
     var recipientInput by rememberSaveable(composeMode) { mutableStateOf("") }
     var draft by rememberSaveable(composeMode, chatPeer) { mutableStateOf("") }
@@ -477,6 +543,13 @@ fun SmsFloatingSheet(
             listState.animateScrollToItem(displayedMessages.size - 1)
         }
         prevCount = displayedMessages.size
+    }
+
+    // UI-020: 弹起软键盘时自动滚至最新一条消息
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0 && displayedMessages.isNotEmpty()) {
+            listState.animateScrollToItem(displayedMessages.lastIndex)
+        }
     }
 
     fun pasteRecipientFromClipboard() {
@@ -580,7 +653,7 @@ fun SmsFloatingSheet(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onCopyText("号码", peerName) }
+                        .clickable { onCopyText("号码", peerName, true) }
                         .padding(vertical = 4.dp)
                 )
             }
@@ -600,7 +673,7 @@ fun SmsFloatingSheet(
                     Icon(
                         imageVector = Icons.Rounded.Call,
                         contentDescription = "回拨电话",
-                        tint = glass.accent,
+                        tint = glass.accentOnSoft,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -612,7 +685,7 @@ fun SmsFloatingSheet(
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(glass.keyBg)
-                    .border(BorderStroke(1.dp, glass.rimTop), CircleShape)
+                    .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
                     .clickable(onClick = onDismiss)
             ) {
                 Icon(
@@ -717,7 +790,7 @@ fun SmsFloatingSheet(
                                 text = "粘贴",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = glass.accent
+                                color = glass.accentOnSoft
                             )
                         }
                     }
@@ -779,7 +852,7 @@ fun SmsFloatingSheet(
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(glass.glassInput)
-                    .border(BorderStroke(1.dp, glass.rimTop), RoundedCornerShape(24.dp))
+                    .border(BorderStroke(1.dp, glass.inputRim), RoundedCornerShape(24.dp))
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 if (draft.isEmpty()) {
@@ -838,7 +911,7 @@ fun SmsFloatingSheet(
 @Composable
 private fun LiquidChatBubble(
     msg: SmsMessageEntity,
-    onCopyText: (String, String) -> Unit
+    onCopyText: (String, String, Boolean) -> Unit
 ) {
     val glass = LiquidGlassTheme.colors
     val view = LocalView.current
@@ -870,8 +943,8 @@ private fun LiquidChatBubble(
                     .background(glass.accentFill)
                     .border(BorderStroke(1.dp, Color.White.copy(alpha = if (glass.isDark) 0.16f else 0.24f)), bubbleShape)
                     .combinedClickable(
-                        onClick = { onCopyText("短信正文", msg.body) },
-                        onLongClick = { onCopyText("短信正文", msg.body) }
+                        onClick = { onCopyText("短信正文", msg.body, true) },
+                        onLongClick = { onCopyText("短信正文", msg.body, true) }
                     )
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
@@ -885,13 +958,14 @@ private fun LiquidChatBubble(
         } else {
             GlassCard(
                 shape = bubbleShape,
-                containerColor = glass.glassCard,
+                containerColor = glass.incomingBubbleBg,
+                shadowElevation = if (glass.isDark) 0.dp else 2.dp,
                 modifier = Modifier
                     .widthIn(max = 296.dp)
                     .clip(bubbleShape)
                     .combinedClickable(
-                        onClick = { onCopyText("短信正文", msg.body) },
-                        onLongClick = { onCopyText("短信正文", msg.body) }
+                        onClick = { onCopyText("短信正文", msg.body, true) },
+                        onLongClick = { onCopyText("短信正文", msg.body, true) }
                     )
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -903,30 +977,40 @@ private fun LiquidChatBubble(
                     )
                     if (!otp.isNullOrBlank()) {
                         Spacer(Modifier.height(8.dp))
+                        var bubbleOtpTick by remember(msg.id, otp) { mutableIntStateOf(0) }
+                        var bubbleOtpCopied by remember(msg.id, otp) { mutableStateOf(false) }
+                        LaunchedEffect(bubbleOtpTick) {
+                            if (bubbleOtpTick > 0) {
+                                bubbleOtpCopied = true
+                                delay(1200L)
+                                bubbleOtpCopied = false
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(glass.accentSoft)
+                                .background(if (bubbleOtpCopied) glass.onlineBg else glass.accentSoft)
                                 .clickable {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onCopyText("验证码", otp)
+                                    onCopyText("验证码", otp, false)
+                                    bubbleOtpTick++
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
+                                imageVector = if (bubbleOtpCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                                 contentDescription = null,
-                                tint = glass.accent,
+                                tint = if (bubbleOtpCopied) glass.onlineFg else glass.accentOnSoft,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "复制验证码 $otp",
-                                fontFamily = FontFamily.Monospace,
+                                text = if (bubbleOtpCopied) "已复制" else "复制验证码 $otp",
+                                fontFamily = if (bubbleOtpCopied) FontFamily.Default else FontFamily.Monospace,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = glass.accent
+                                color = if (bubbleOtpCopied) glass.onlineFg else glass.accentOnSoft
                             )
                         }
                     }
