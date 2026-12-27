@@ -109,14 +109,17 @@ fun ConfigScreen(
     onTestSocks5Proxy: (Socks5ProxyConfig) -> Unit,
     onRunSimProbe: () -> Unit,
     onTestEnvelope: (String) -> Unit,
-    onRequestNotifPermission: () -> Unit
+    onRequestNotifPermission: () -> Unit,
+    onOpenLogSheet: () -> Unit = {}
 ) {
     val glass = LiquidGlassTheme.colors
     val view = LocalView.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var config by remember(state.config) { mutableStateOf(state.config) }
-    var envelopePlmn by rememberSaveable { mutableStateOf("51566") }
+    var usimAidDraft by remember(state.config.usimAidOverride) { mutableStateOf(state.config.usimAidOverride) }
+    var isimAidDraft by remember(state.config.isimAidOverride) { mutableStateOf(state.config.isimAidOverride) }
+    var envelopePlmn by remember(state.config.lastEnvelopePlmn) { mutableStateOf(state.config.lastEnvelopePlmn) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var showEnvelope by rememberSaveable { mutableStateOf(false) }
     var showSetup by rememberSaveable { mutableStateOf(false) }
@@ -136,6 +139,7 @@ fun ConfigScreen(
 
     val appInfo = rememberInstalledAppInfo()
     val canRunDiagnostics = state.connState == VoWiFiForegroundService.ConnState.OFFLINE
+    val isOnlineLocked = !canRunDiagnostics
     val isUsbMode = UsimClientFactory.isUsbMode(config.readerMode)
     val socks5Config = config.toSocks5ProxyConfig()
     val socks5Error = socks5Config.validateError()
@@ -143,7 +147,8 @@ fun ConfigScreen(
     val hasValidSavedProxy = savedProxyCandidate.validateError() == null
     val probeMatchesCurrent = state.socks5Probe.matches(savedProxyCandidate)
     val canReadUsb = canRunDiagnostics && state.usbReaderDetected
-    val hasCustomAid = config.usimAidOverride.isNotBlank() || config.isimAidOverride.isNotBlank()
+    val hasCustomAid = usimAidDraft.isNotBlank() || isimAidDraft.isNotBlank() ||
+        config.usimAidOverride.isNotBlank() || config.isimAidOverride.isNotBlank()
 
     fun updateParam(value: VoWiFiConfig, flashSaved: Boolean = true) {
         config = value
@@ -186,7 +191,7 @@ fun ConfigScreen(
                         Icon(
                             imageVector = Icons.Rounded.NotificationsActive,
                             contentDescription = null,
-                            tint = glass.warn,
+                            tint = glass.warnFill,
                             modifier = Modifier.size(19.dp)
                         )
                         Text(
@@ -199,7 +204,7 @@ fun ConfigScreen(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(glass.warn)
+                                .background(glass.warnFill)
                                 .clickable(onClick = onRequestNotifPermission)
                                 .padding(horizontal = 12.dp, vertical = 5.dp)
                         ) {
@@ -207,7 +212,7 @@ fun ConfigScreen(
                                 text = "开启",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White
+                                color = glass.onWarnFill
                             )
                         }
                     }
@@ -237,18 +242,48 @@ fun ConfigScreen(
                             color = glass.fg,
                             modifier = Modifier.semantics { heading() }
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(glass.accentSoft)
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = if (isUsbMode) "USB CCID" else "OMAPI",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = glass.accent
-                            )
+                        if (isUsbMode) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(glass.rimSubtle)
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "USB CCID",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = glass.muted
+                                )
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(glass.accentSoft)
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        showSetup = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    tint = glass.accentOnSoft,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "签名指纹",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = glass.accentOnSoft,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
 
@@ -327,44 +362,83 @@ fun ConfigScreen(
                         )
                     }
 
-                    // OMAPI 底部保留「卡侧开通与签名指纹」入口
-                    if (!isUsbMode) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(glass.glassInput)
-                                .border(BorderStroke(1.dp, glass.rimSubtle), RoundedCornerShape(16.dp))
-                                .clickable { showSetup = true }
-                                .padding(horizontal = 14.dp, vertical = 11.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Key,
-                                contentDescription = null,
-                                tint = glass.accent,
-                                modifier = Modifier.size(17.dp)
-                            )
+                    // 双模式严格对称：唯一 1 行多 IMSI · PLMN 位置切换折叠区（UI-023 定稿）
+                    GlassDisclosureRow(
+                        title = "多 IMSI · PLMN 位置切换",
+                        expanded = showEnvelope,
+                        onToggle = { showEnvelope = !showEnvelope }
+                    )
+
+                    AnimatedVisibility(visible = showEnvelope) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "卡侧开通与签名指纹",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = glass.fg,
-                                modifier = Modifier.weight(1f)
+                                text = if (isUsbMode) {
+                                    "通过 USB 直连上报目标 PLMN，触发多 IMSI 卡切换对应 IMSI（如 DITO 填 51566 切回归属 IMSI）。"
+                                } else {
+                                    "仅多 IMSI 卡按需使用；上报目标 PLMN 触发切换，若系统拦截 Channel 0 请改用 USB OTG 模式。"
+                                },
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = glass.muted
                             )
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = glass.muted,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    text = "目标 PLMN",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = glass.muted,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    GlassSingleLineInputBox(
+                                        value = envelopePlmn,
+                                        onValueChange = { raw ->
+                                            val cleaned = raw.filter { it in '0'..'9' }.take(6)
+                                            envelopePlmn = cleaned
+                                            updateParam(config.copy(lastEnvelopePlmn = cleaned), flashSaved = false)
+                                        },
+                                        placeholder = "5~6 位数字，如 51566",
+                                        enabled = canRunDiagnostics,
+                                        keyboardType = KeyboardType.Number,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    val envEnabled = canRunDiagnostics && envelopePlmn.length in 5..6
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .height(42.dp)
+                                            .alpha(if (envEnabled) 1f else 0.45f)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(glass.keyBg)
+                                            .border(BorderStroke(1.dp, glass.keyRim), RoundedCornerShape(16.dp))
+                                            .clickable(enabled = envEnabled) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                updateParam(config.copy(lastEnvelopePlmn = envelopePlmn), flashSaved = false)
+                                                onTestEnvelope(envelopePlmn)
+                                            }
+                                            .padding(horizontal = 14.dp)
+                                    ) {
+                                        Text(
+                                            text = "发送并切换",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = glass.fg,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // 2. 连接参数（编辑自动保存，无多余保存按钮；框外标签单行输入；APN 移入高级参数）
+            // 2. 连接参数（离线自动保存；在线锁定隧道参数并右标「断开后可修改」，仅 SMSC 可改并标「即时生效」）
             GlassCard(
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -388,14 +462,22 @@ fun ConfigScreen(
                             modifier = Modifier.semantics { heading() }
                         )
                         val badgeColor by animateColorAsState(
-                            targetValue = if (showAutoSaved) glass.onlineFg else glass.muted,
+                            targetValue = when {
+                                isOnlineLocked -> glass.muted
+                                showAutoSaved -> glass.onlineFg
+                                else -> glass.muted
+                            },
                             animationSpec = tween(220),
                             label = "autoSaveBadgeColor"
                         )
                         Text(
-                            text = if (showAutoSaved) "✓ 已自动保存" else "编辑自动保存",
+                            text = when {
+                                isOnlineLocked -> "断开后可修改"
+                                showAutoSaved -> "✓ 已自动保存"
+                                else -> "编辑自动保存"
+                            },
                             fontSize = 12.sp,
-                            fontWeight = if (showAutoSaved) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (!isOnlineLocked && showAutoSaved) FontWeight.SemiBold else FontWeight.Normal,
                             color = badgeColor
                         )
                     }
@@ -405,25 +487,27 @@ fun ConfigScreen(
                         value = config.epdgOverride,
                         onValueChange = { updateParam(config.copy(epdgOverride = it)) },
                         placeholder = state.defaultEpdgHint.ifBlank { "留空按当前卡自动推导" },
+                        enabled = canRunDiagnostics,
                         keyboardType = KeyboardType.Uri
                     )
 
-                    // SOCKS5 代理摘要行
+                    // SOCKS5 代理摘要行（UI-009: 在线态允许只读点开查看弹窗，输入框与保存置灰）
                     val proxyBorderColor = if (config.socks5Enabled && socks5Error != null) {
                         glass.danger.copy(alpha = 0.65f)
                     } else {
-                        glass.rimSubtle
+                        glass.inputRim
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .alpha(if (isOnlineLocked) 0.76f else 1f)
                             .clip(RoundedCornerShape(16.dp))
                             .background(glass.glassInput)
                             .border(BorderStroke(1.dp, proxyBorderColor), RoundedCornerShape(16.dp))
-                            .clickable(enabled = canRunDiagnostics) {
-                                enableProxyOnDialogSave = false
+                            .clickable {
+                                enableProxyOnDialogSave = !isOnlineLocked && !config.socks5Enabled && !hasValidSavedProxy
                                 showProxyDialog = true
                             }
                             .padding(horizontal = 13.dp, vertical = 10.dp)
@@ -468,7 +552,7 @@ fun ConfigScreen(
                                             text = "域名",
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = glass.sky,
+                                            color = glass.skyOnSoft,
                                             maxLines = 1,
                                             softWrap = false
                                         )
@@ -478,9 +562,9 @@ fun ConfigScreen(
                                     val ok = state.socks5Probe.success == true
                                     val testing = state.socks5Probe.testing
                                     val (tagBg, tagFg) = when {
-                                        testing -> glass.skySoft to glass.sky
+                                        testing -> glass.skySoft to glass.skyOnSoft
                                         ok -> glass.onlineBg to glass.onlineFg
-                                        else -> glass.dangerBg to glass.danger
+                                        else -> glass.dangerBg to glass.dangerOnSoft
                                     }
                                     val rowBadge = if (ok) {
                                         state.socks5Probe.badgeText.removePrefix("UDP ")
@@ -565,47 +649,66 @@ fun ConfigScreen(
                                 label = "APN (IDr)",
                                 value = config.apn,
                                 onValueChange = { updateParam(config.copy(apn = it)) },
-                                placeholder = "默认 ims"
+                                placeholder = "默认 ims",
+                                enabled = canRunDiagnostics
                             )
                             GlassLabeledInput(
                                 label = "NAI 覆盖",
                                 value = config.naiOverride,
                                 onValueChange = { updateParam(config.copy(naiOverride = it)) },
-                                placeholder = "留空按 3GPP 标准生成"
+                                placeholder = "留空按 3GPP 标准生成",
+                                enabled = canRunDiagnostics
                             )
+                            // UI-009 定稿：仅 SMSC 在线保持可实时编辑，并在在线态于标签同行右侧标注「即时生效」
                             GlassLabeledInput(
                                 label = "SMSC 短信中心号码",
+                                trailingLabel = if (isOnlineLocked) "即时生效" else null,
                                 value = config.smscOverride,
                                 onValueChange = { updateParam(config.copy(smscOverride = it)) },
                                 placeholder = state.learnedSmsc?.let { "当前自动学习：$it" }
                                     ?: "留空时从卡内读取或收信学习",
+                                enabled = true,
                                 keyboardType = KeyboardType.Phone
                             )
+                            val usimAidValid = SimAidResolver.isValidOptionalAidInput(usimAidDraft)
                             GlassLabeledInput(
                                 label = "USIM 完整 AID（可选）",
-                                value = config.usimAidOverride,
-                                onValueChange = { updateParam(config.copy(usimAidOverride = it)) },
-                                placeholder = "留空自动匹配，例 A0000000871002..."
+                                value = usimAidDraft,
+                                onValueChange = { next ->
+                                    usimAidDraft = next
+                                    if (SimAidResolver.isValidOptionalAidInput(next)) {
+                                        updateParam(config.copy(usimAidOverride = next))
+                                    }
+                                },
+                                placeholder = "留空自动匹配，例 A0000000871002...",
+                                enabled = canRunDiagnostics
                             )
-                            if (!SimAidResolver.isValidOptionalAidInput(config.usimAidOverride)) {
+                            if (!usimAidValid) {
                                 Text(
-                                    text = "USIM AID 需为 10~32 位偶数长度十六进制字符（5~16 字节）",
+                                    text = "USIM AID 需为 10~32 位偶数长度十六进制字符（5~16 字节），合法后自动保存",
                                     fontSize = 11.5.sp,
-                                    color = glass.danger,
+                                    color = glass.dangerOnSoft,
                                     modifier = Modifier.padding(horizontal = 4.dp)
                                 )
                             }
+                            val isimAidValid = SimAidResolver.isValidOptionalAidInput(isimAidDraft)
                             GlassLabeledInput(
                                 label = "ISIM 完整 AID（可选）",
-                                value = config.isimAidOverride,
-                                onValueChange = { updateParam(config.copy(isimAidOverride = it)) },
-                                placeholder = "留空自动推导或复用 USIM"
+                                value = isimAidDraft,
+                                onValueChange = { next ->
+                                    isimAidDraft = next
+                                    if (SimAidResolver.isValidOptionalAidInput(next)) {
+                                        updateParam(config.copy(isimAidOverride = next))
+                                    }
+                                },
+                                placeholder = "留空自动推导或复用 USIM",
+                                enabled = canRunDiagnostics
                             )
-                            if (!SimAidResolver.isValidOptionalAidInput(config.isimAidOverride)) {
+                            if (!isimAidValid) {
                                 Text(
-                                    text = "ISIM AID 需为 10~32 位偶数长度十六进制字符（5~16 字节）",
+                                    text = "ISIM AID 需为 10~32 位偶数长度十六进制字符（5~16 字节），合法后自动保存",
                                     fontSize = 11.5.sp,
-                                    color = glass.danger,
+                                    color = glass.dangerOnSoft,
                                     modifier = Modifier.padding(horizontal = 4.dp)
                                 )
                             }
@@ -614,10 +717,13 @@ fun ConfigScreen(
                                     text = "清空自定义 AID（恢复自动匹配）",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = glass.danger,
+                                    color = glass.dangerOnSoft,
                                     modifier = Modifier
+                                        .alpha(if (canRunDiagnostics) 1f else 0.42f)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
+                                        .clickable(enabled = canRunDiagnostics) {
+                                            usimAidDraft = ""
+                                            isimAidDraft = ""
                                             updateParam(config.copy(usimAidOverride = "", isimAidOverride = ""))
                                         }
                                         .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -628,7 +734,7 @@ fun ConfigScreen(
                 }
             }
 
-            // 3. 连接诊断（测试 ePDG + SIM 诊断 + 可折叠多 IMSI ENVELOPE / USB USAT）
+            // 3. 连接诊断（UI-023 瘦身：迁出多 IMSI，右上附「>_ 查看日志」入口 + 测试 ePDG / SIM 诊断）
             GlassCard(
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -644,18 +750,53 @@ fun ConfigScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "连接诊断",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = glass.fg,
-                            modifier = Modifier.semantics { heading() }
-                        )
-                        Text(
-                            text = if (canRunDiagnostics) "结果输出到日志" else "断开后可用",
-                            fontSize = 12.sp,
-                            color = glass.muted
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "连接诊断",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = glass.fg,
+                                modifier = Modifier.semantics { heading() }
+                            )
+                            if (isOnlineLocked) {
+                                Text(
+                                    text = "断开后可用",
+                                    fontSize = 11.5.sp,
+                                    color = glass.muted
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(glass.accentSoft)
+                                .clickable {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onOpenLogSheet()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = ">_",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = glass.accentOnSoft
+                            )
+                            Text(
+                                text = "查看日志",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = glass.accentOnSoft,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
 
                     Row(
@@ -682,75 +823,6 @@ fun ConfigScreen(
                             },
                             modifier = Modifier.weight(1f)
                         )
-                    }
-
-                    GlassDisclosureRow(
-                        title = if (isUsbMode) "多 IMSI 卡 · USB USAT 切回归属地" else "多 IMSI 卡 · ENVELOPE",
-                        expanded = showEnvelope,
-                        onToggle = { showEnvelope = !showEnvelope }
-                    )
-
-                    AnimatedVisibility(visible = showEnvelope) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = if (isUsbMode) {
-                                    "USB CCID 直连 Channel 0 执行 5 步标准 USAT 切号（如 DITO 切回 51566）。"
-                                } else {
-                                    "仅多 IMSI 卡按需使用；若系统拦截 Channel 0，请切至 USB OTG 模式执行。"
-                                },
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = glass.muted
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(
-                                    text = "归属地 PLMN",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = glass.muted,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    GlassSingleLineInputBox(
-                                        value = envelopePlmn,
-                                        onValueChange = { raw ->
-                                            envelopePlmn = raw.filter { it in '0'..'9' }.take(6)
-                                        },
-                                        placeholder = "5~6 位数字",
-                                        keyboardType = KeyboardType.Number,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    val envEnabled = canRunDiagnostics && envelopePlmn.length in 5..6
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .height(42.dp)
-                                            .alpha(if (envEnabled) 1f else 0.45f)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(glass.keyBg)
-                                            .border(BorderStroke(1.dp, glass.rimTop), RoundedCornerShape(16.dp))
-                                            .clickable(enabled = envEnabled) {
-                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                onTestEnvelope(envelopePlmn)
-                                            }
-                                            .padding(horizontal = 14.dp)
-                                    ) {
-                                        Text(
-                                            text = if (isUsbMode) "切回归属地" else "发送 ENVELOPE",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = glass.fg,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -799,21 +871,21 @@ fun ConfigScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Info,
                                     contentDescription = null,
-                                    tint = glass.accent,
+                                    tint = glass.accentOnSoft,
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
                                     text = "网络与资费",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = glass.accent,
+                                    color = glass.accentOnSoft,
                                     maxLines = 1,
                                     softWrap = false
                                 )
                             }
                         }
                         Text(
-                            text = "v${appInfo.versionName ?: "2.3.0-sestk.2"} · ${appInfo.packageName}",
+                            text = "${appInfo.versionName?.let { "v$it" } ?: "未知版本"} · ${appInfo.packageName}",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp,
@@ -831,16 +903,29 @@ fun ConfigScreen(
         Socks5ProxyDialog(
             initialConfig = config,
             probeState = state.socks5Probe,
+            readOnly = isOnlineLocked,
+            autoEnableOnSave = enableProxyOnDialogSave,
             onTestProxy = onTestSocks5Proxy,
             onSave = { savedProxy ->
-                val next = config.copy(
-                    socks5Enabled = if (enableProxyOnDialogSave) true else config.socks5Enabled,
-                    socks5Host = savedProxy.cleanHost,
-                    socks5Port = savedProxy.port.toString(),
-                    socks5Username = savedProxy.username,
-                    socks5Password = savedProxy.password,
-                    socks5RemoteDns = savedProxy.remoteDns
-                )
+                val next = if (savedProxy == null) {
+                    config.copy(
+                        socks5Enabled = false,
+                        socks5Host = "",
+                        socks5Port = "",
+                        socks5Username = "",
+                        socks5Password = "",
+                        socks5RemoteDns = false
+                    )
+                } else {
+                    config.copy(
+                        socks5Enabled = if (enableProxyOnDialogSave) true else config.socks5Enabled,
+                        socks5Host = savedProxy.cleanHost,
+                        socks5Port = savedProxy.port.toString(),
+                        socks5Username = savedProxy.username,
+                        socks5Password = savedProxy.password,
+                        socks5RemoteDns = savedProxy.remoteDns
+                    )
+                }
                 config = next
                 onUpdateConfig(next, true)
                 enableProxyOnDialogSave = false
@@ -1019,13 +1104,14 @@ private fun GlassPillButton(
     val glass = LiquidGlassTheme.colors
     val bg = if (primary) glass.accentFill else glass.keyBg
     val fg = if (primary) glass.onAccent else glass.fg
-    val borderColor = if (primary) Color.White.copy(alpha = if (glass.isDark) 0.18f else 0.28f) else glass.rimTop
+    val borderColor = if (primary) Color.White.copy(alpha = if (glass.isDark) 0.18f else 0.28f) else glass.keyRim
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .height(40.dp)
             .alpha(if (enabled) 1f else 0.42f)
+            .shadow(if (!primary && !glass.isDark && enabled) 2.dp else 0.dp, CircleShape)
             .clip(CircleShape)
             .background(bg)
             .border(BorderStroke(1.dp, borderColor), CircleShape)
@@ -1082,21 +1168,39 @@ private fun GlassLabeledInput(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
+    trailingLabel: String? = null,
+    enabled: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Ascii
 ) {
     val glass = LiquidGlassTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = glass.muted,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = glass.muted
+            )
+            if (!trailingLabel.isNullOrBlank()) {
+                Text(
+                    text = trailingLabel,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = glass.onlineFg
+                )
+            }
+        }
         GlassSingleLineInputBox(
             value = value,
             onValueChange = onValueChange,
             placeholder = placeholder,
+            enabled = enabled,
             keyboardType = keyboardType
         )
     }
@@ -1108,6 +1212,7 @@ private fun GlassSingleLineInputBox(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Ascii,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailing: (@Composable () -> Unit)? = null
@@ -1115,7 +1220,7 @@ private fun GlassSingleLineInputBox(
     val glass = LiquidGlassTheme.colors
     var focused by remember { mutableStateOf(false) }
     val borderColor by animateColorAsState(
-        targetValue = if (focused) glass.accent.copy(alpha = 0.72f) else glass.rimSubtle,
+        targetValue = if (focused && enabled) glass.accent.copy(alpha = 0.72f) else glass.inputRim,
         animationSpec = tween(160),
         label = "inputBorder"
     )
@@ -1125,6 +1230,7 @@ private fun GlassSingleLineInputBox(
         modifier = modifier
             .fillMaxWidth()
             .height(42.dp)
+            .alpha(if (enabled) 1f else 0.56f)
             .clip(RoundedCornerShape(16.dp))
             .background(glass.glassInput)
             .border(BorderStroke(1.dp, borderColor), RoundedCornerShape(16.dp))
@@ -1138,7 +1244,7 @@ private fun GlassSingleLineInputBox(
                 Text(
                     text = placeholder,
                     fontSize = 12.5.sp,
-                    color = glass.muted.copy(alpha = 0.62f),
+                    color = glass.muted.copy(alpha = 0.76f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1146,6 +1252,8 @@ private fun GlassSingleLineInputBox(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
+                enabled = enabled,
+                readOnly = !enabled,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodySmall.copy(
                     color = glass.fg,
@@ -1179,7 +1287,7 @@ private fun LiquidGlassSwitch(
 ) {
     val glass = LiquidGlassTheme.colors
     val trackColor by animateColorAsState(
-        targetValue = if (checked) glass.accentFill else glass.rimSubtle,
+        targetValue = if (checked) glass.accentFill else glass.switchOffTrack,
         animationSpec = tween(180),
         label = "switchTrack"
     )
@@ -1196,6 +1304,10 @@ private fun LiquidGlassSwitch(
             .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
             .background(trackColor)
+            .border(
+                BorderStroke(1.dp, if (checked) Color.Transparent else glass.switchOffRim),
+                CircleShape
+            )
             .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
     ) {
         Box(
@@ -1213,8 +1325,10 @@ private fun LiquidGlassSwitch(
 private fun Socks5ProxyDialog(
     initialConfig: VoWiFiConfig,
     probeState: Socks5ProbeUiState,
+    readOnly: Boolean,
+    autoEnableOnSave: Boolean,
     onTestProxy: (Socks5ProxyConfig) -> Unit,
-    onSave: (Socks5ProxyConfig) -> Unit,
+    onSave: (Socks5ProxyConfig?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val glass = LiquidGlassTheme.colors
@@ -1245,6 +1359,8 @@ private fun Socks5ProxyDialog(
         )
     }
     val validConfig = parseResult.config
+    val clearingExisting = endpointInput.isBlank() && initialEndpoint.isNotBlank()
+    val canSave = !readOnly && (validConfig != null || clearingExisting)
     val probeMatchesDraft = validConfig != null && probeState.matches(validConfig)
 
     GlassDialog(onDismissRequest = onDismiss) {
@@ -1259,12 +1375,32 @@ private fun Socks5ProxyDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "SOCKS5 代理",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = glass.fg
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "SOCKS5 代理",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = glass.fg
+                    )
+                    if (readOnly) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(glass.rimSubtle)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "只读",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = glass.muted
+                            )
+                        }
+                    }
+                }
                 if (probeMatchesDraft && !probeState.testing && probeState.badgeText.isNotBlank()) {
                     val ok = probeState.success == true
                     Box(
@@ -1278,10 +1414,18 @@ private fun Socks5ProxyDialog(
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (ok) glass.onlineFg else glass.danger
+                            color = if (ok) glass.onlineFg else glass.dangerOnSoft
                         )
                     }
                 }
+            }
+
+            if (readOnly) {
+                Text(
+                    text = "当前在线中，代理配置仅可查看；断开连接后可修改。",
+                    fontSize = 11.5.sp,
+                    color = glass.muted
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1310,10 +1454,12 @@ private fun Socks5ProxyDialog(
                         }
                     },
                     placeholder = "127.0.0.1:7890",
+                    enabled = !readOnly,
                     keyboardType = KeyboardType.Uri
                 )
 
                 val helperText = when {
+                    clearingExisting -> "清空地址保存将同时关闭 SOCKS5 代理"
                     endpointInput.isBlank() -> "支持 IPv4 / 域名 / [IPv6]:端口，默认 1080"
                     parseResult.error != null -> parseResult.error
                     validConfig != null && validConfig.remoteDns -> "${validConfig.displayEndpoint()} · 域名直传"
@@ -1323,7 +1469,7 @@ private fun Socks5ProxyDialog(
                 Text(
                     text = helperText,
                     fontSize = 11.5.sp,
-                    color = if (endpointInput.isNotBlank() && parseResult.error != null) glass.danger else glass.muted,
+                    color = if (endpointInput.isNotBlank() && parseResult.error != null) glass.dangerOnSoft else glass.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 2.dp)
@@ -1333,7 +1479,7 @@ private fun Socks5ProxyDialog(
                     Text(
                         text = probeState.detailText,
                         fontSize = 11.5.sp,
-                        color = glass.danger,
+                        color = glass.dangerOnSoft,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 2.dp)
@@ -1345,7 +1491,7 @@ private fun Socks5ProxyDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable { remoteDns = !remoteDns }
+                    .clickable(enabled = !readOnly) { remoteDns = !remoteDns }
                     .padding(horizontal = 2.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1368,7 +1514,7 @@ private fun Socks5ProxyDialog(
                 }
                 LiquidGlassSwitch(
                     checked = remoteDns,
-                    enabled = true,
+                    enabled = !readOnly,
                     onCheckedChange = { remoteDns = it }
                 )
             }
@@ -1377,13 +1523,15 @@ private fun Socks5ProxyDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .alpha(if (readOnly) 0.56f else 1f)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { needAuth = !needAuth },
+                        .clickable(enabled = !readOnly) { needAuth = !needAuth },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Checkbox(
                         checked = needAuth,
+                        enabled = !readOnly,
                         onCheckedChange = { needAuth = it },
                         colors = CheckboxDefaults.colors(
                             checkedColor = glass.accentFill,
@@ -1406,12 +1554,14 @@ private fun Socks5ProxyDialog(
                             value = username,
                             onValueChange = { username = it },
                             placeholder = "用户名",
+                            enabled = !readOnly,
                             keyboardType = KeyboardType.Ascii
                         )
                         GlassSingleLineInputBox(
                             value = password,
                             onValueChange = { password = it },
                             placeholder = "密码",
+                            enabled = !readOnly,
                             keyboardType = KeyboardType.Password,
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             trailing = {
@@ -1439,7 +1589,7 @@ private fun Socks5ProxyDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val canTest = validConfig != null && !probeState.testing
+                val canTest = !readOnly && validConfig != null && !probeState.testing
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1448,7 +1598,7 @@ private fun Socks5ProxyDialog(
                         .alpha(if (canTest) 1f else 0.45f)
                         .clip(CircleShape)
                         .background(glass.keyBg)
-                        .border(BorderStroke(1.dp, glass.rimTop), CircleShape)
+                        .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
                         .clickable(enabled = canTest) { validConfig?.let(onTestProxy) }
                         .padding(horizontal = 13.dp)
                 ) {
@@ -1485,20 +1635,27 @@ private fun Socks5ProxyDialog(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("取消", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = glass.muted)
+                        Text(if (readOnly) "关闭" else "取消", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = glass.muted)
+                    }
+                    val saveLabel = when {
+                        clearingExisting -> "清空并关闭"
+                        autoEnableOnSave -> "保存并启用"
+                        else -> "保存"
                     }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .height(36.dp)
-                            .alpha(if (validConfig != null) 1f else 0.42f)
+                            .alpha(if (canSave) 1f else 0.42f)
                             .clip(CircleShape)
                             .background(glass.accentFill)
-                            .clickable(enabled = validConfig != null) { validConfig?.let(onSave) }
-                            .padding(horizontal = 18.dp)
+                            .clickable(enabled = canSave) {
+                                if (clearingExisting) onSave(null) else validConfig?.let(onSave)
+                            }
+                            .padding(horizontal = 16.dp)
                     ) {
                         Text(
-                            text = "保存",
+                            text = saveLabel,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = glass.onAccent
@@ -1532,8 +1689,8 @@ private fun ConnectionHelpDialog(onDismiss: () -> Unit) {
                 text = "若日志解析到 198.18.0.0/15，可能是本机代理 TUN 的 fake-ip，可将 3gppnetwork.org 排除 fake-ip。若运营商限制来源地区 IP，可在「连接参数」开启内置 SOCKS5 UDP 代理（需代理与上游节点支持 UDP ASSOCIATE）。"
             )
             HelpNote(
-                title = "VOXI 费用",
-                text = "VoWiFi 上线不代表免费。请在 VOXI 账户核对套餐、余额及实际用量或扣费明细。"
+                title = "运营商资费与漫游",
+                text = "VoWiFi 上线不代表免资费。通话与短信按运营商原套餐及归属地/漫游规则计费，请在运营商账户核对套餐余额及扣费明细。"
             )
             HelpNote(
                 title = "锁屏后离线",
