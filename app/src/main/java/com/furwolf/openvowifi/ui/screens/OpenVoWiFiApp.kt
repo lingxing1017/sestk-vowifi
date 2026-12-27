@@ -218,6 +218,7 @@ fun OpenVoWiFiApp(
     val showDialpadSheet = currentTab == 1 && dialpadOpen && !state.logSheetOpen
 
     var statusPopoverOpen by remember { mutableStateOf(false) }
+    var errorBannerAcked by remember { mutableStateOf(false) }
     var dockScrubbing by remember { mutableStateOf(false) }
     var dockCentered by rememberSaveable { mutableStateOf(currentTab == 2) }
 
@@ -227,9 +228,15 @@ fun OpenVoWiFiApp(
             dockCentered = currentTab == 2
         }
     }
-    LaunchedEffect(state.connState) {
+    LaunchedEffect(state.connState, state.logSheetOpen, state.lastConnError) {
         if (state.connState == VoWiFiForegroundService.ConnState.OFFLINE) {
             statusPopoverOpen = false
+        }
+        if (state.connState != VoWiFiForegroundService.ConnState.OFFLINE || state.lastConnError.isNullOrBlank()) {
+            errorBannerAcked = false
+        } else if (state.logSheetOpen) {
+            // 已开着日志抽屉目睹失败，或刚打开日志查看：视为已阅错误条，避免冗余提示与抽屉跳动
+            errorBannerAcked = true
         }
     }
 
@@ -340,9 +347,11 @@ fun OpenVoWiFiApp(
                                 )
                             }
 
-                            // UI-002: 离线连接失败可关闭轻透玻璃错误条（附 1 步「查看日志」拉起日志抽屉）
+                            // UI-002: 离线连接失败可关闭轻透玻璃错误条（仅未看日志时展示，已开/看过日志后自动收起并保留顶栏错因副标题）
                             val showErrorBanner = state.connState == VoWiFiForegroundService.ConnState.OFFLINE &&
-                                !state.lastConnError.isNullOrBlank()
+                                !state.lastConnError.isNullOrBlank() &&
+                                !state.logSheetOpen &&
+                                !errorBannerAcked
                             AnimatedVisibility(
                                 visible = showErrorBanner,
                                 enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 3 },
@@ -352,6 +361,7 @@ fun OpenVoWiFiApp(
                                     errorText = state.lastConnError.orEmpty(),
                                     onOpenLog = {
                                         statusPopoverOpen = false
+                                        errorBannerAcked = true
                                         actions.onOpenLogSheet()
                                     },
                                     onDismiss = actions::onDismissConnError
