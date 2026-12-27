@@ -5,7 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.widget.Toast
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,22 +25,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import kotlinx.coroutines.delay
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -87,7 +95,17 @@ private fun readInstalledAppInfo(context: Context): InstalledAppInfo {
 @Composable
 internal fun CardSetupDialog(signingFingerprints: List<String>, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val view = LocalView.current
     val glass = LiquidGlassTheme.colors
+    var copyTick by remember { mutableIntStateOf(0) }
+    var copiedFlash by remember { mutableStateOf(false) }
+    LaunchedEffect(copyTick) {
+        if (copyTick > 0) {
+            copiedFlash = true
+            delay(1200L)
+            copiedFlash = false
+        }
+    }
 
     GlassDialog(onDismissRequest = onDismiss) {
         Row(
@@ -131,7 +149,7 @@ internal fun CardSetupDialog(signingFingerprints: List<String>, onDismiss: () ->
                 color = glass.muted
             )
             Text(
-                text = "SIM 工具箱 → Settings → ARA-M SHA-1",
+                text = "SIM 工具箱 → eSTK.ME → Settings → ARA-M SHA-1",
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = glass.fg
@@ -183,21 +201,25 @@ internal fun CardSetupDialog(signingFingerprints: List<String>, onDismiss: () ->
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(glass.accentSoft)
-                        .clickable { copySigningFingerprint(context, fp) }
+                        .background(if (copiedFlash) glass.onlineBg else glass.accentSoft)
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            copySigningFingerprint(context, fp)
+                            copyTick++
+                        }
                         .padding(horizontal = 14.dp, vertical = 9.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
+                        imageVector = if (copiedFlash) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                         contentDescription = null,
-                        tint = glass.accent,
+                        tint = if (copiedFlash) glass.onlineFg else glass.accentOnSoft,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "复制 SHA-1",
+                        text = if (copiedFlash) "已复制" else "复制 SHA-1",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = glass.accent
+                        color = if (copiedFlash) glass.onlineFg else glass.accentOnSoft
                     )
                 }
                 Spacer(Modifier.width(8.dp))
@@ -224,7 +246,4 @@ internal fun CardSetupDialog(signingFingerprints: List<String>, onDismiss: () ->
 private fun copySigningFingerprint(context: Context, fingerprint: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText("APK SHA-1", fingerprint))
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        Toast.makeText(context, "已复制签名证书 SHA-1", Toast.LENGTH_SHORT).show()
-    }
 }

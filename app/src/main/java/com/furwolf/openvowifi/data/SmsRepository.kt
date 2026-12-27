@@ -40,7 +40,8 @@ data class VoWiFiConfig(
     val socks5Port: String = "",
     val socks5Username: String = "",
     val socks5Password: String = "",
-    val socks5RemoteDns: Boolean = false
+    val socks5RemoteDns: Boolean = false,
+    val lastEnvelopePlmn: String = ""
 ) {
     fun toSocks5ProxyConfig(): Socks5ProxyConfig {
         val rawPort = socks5Port.trim()
@@ -267,7 +268,8 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
         socks5Port = prefs.getString("socks5_port", "") ?: "",
         socks5Username = prefs.getString("socks5_username", "") ?: "",
         socks5Password = prefs.getString("socks5_password", "") ?: "",
-        socks5RemoteDns = prefs.getBoolean("socks5_remote_dns", false)
+        socks5RemoteDns = prefs.getBoolean("socks5_remote_dns", false),
+        lastEnvelopePlmn = prefs.getString("last_envelope_plmn", "") ?: ""
     )
 
     fun saveConfig(cfg: VoWiFiConfig) {
@@ -285,6 +287,7 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
             .putString("socks5_username", cfg.socks5Username)
             .putString("socks5_password", cfg.socks5Password)
             .putBoolean("socks5_remote_dns", cfg.socks5RemoteDns)
+            .putString("last_envelope_plmn", cfg.lastEnvelopePlmn.filter { it in '0'..'9' }.take(6))
             .apply()
     }
 }
