@@ -4,19 +4,19 @@
 
 > SESTK = **S**ecure-**E**lement + **eSTK**：把安全元素（SIM/eUICC）里的 EAP-AKA 钥匙，用在你自己的用户态 VoWiFi 隧道上。
 
-## 本分支新增能力（v2.4.0）
+## 本分支新增能力（v2.5.0）
 
-- **完整 USIM/ISIM AID 发现与 Shizuku 一键读取**：支持内置 16 字节 3GPP/SM-DP+ USIM AID 目录回退、按 OMAPI 读卡器缓存上次命中的 AID、高级设置自定义完整 AID，以及可选 Shizuku 一键从 `TelephonyDebugService` 读取完整 AID（免 root、免电脑读卡器）。
-- **USB OTG CCID 读卡器直连与 USAT 切号**：实现标准 USB Smart Card Class（CCID Rev 1.1, class `0x0B`，支持 T=0/T=1）协议栈，无需 OMAPI 或 ARA-M 规则即可通过 OTG 直连 ESTKme-RED 等通用读卡器完成 VoWiFi 鉴权，并支持 Channel 0 五步 USAT 归属 IMSI 切号、热插拔状态检测与 Android USB 权限自动衔接。
-- **SOCKS5 UDP 代理与远端域名直传**：IKEv2、ePDG DNS 与 ESP-in-UDP 支持经 RFC 1928/1929 SOCKS5 UDP ASSOCIATE 转发以绕开本机 TUN fake-ip 干扰；支持 `host:port` / IPv6 / `socks5://` / `socks5h://` 统一解析、远端域名直传（`ATYP=0x03 DOMAINNAME`）以及配置页内联 UDP 连通性与延迟探测。
-- **在线体验与隧道稳定性加固**：从 IMS `P-Associated-URI` 与 `EF_MSISDN` 解析并展示在线号码（不暴露原始 IMSI）；加固反向被动 TCP（SYN 重传、乱序缓冲、FIN 延迟与 FIN+ACK）与内层 SIP IPsec SA 路由，及时清理已关闭 TCP 接收缓冲。
-- **Liquid Glass 界面重构**：全新的轻透液态琉璃日夜主题（深色 Graphite Jade），重构浮动玻璃底栏以及短信、拨号、配置、日志与通话覆盖界面。
+- **A1 紧凑 3-Tab 悬浮底栏与全局上浮日志抽屉**：底栏精简为 `短信 / 电话 / 配置`（`252dp` 紧凑胶囊 + 同行等高 `60dp` 动作圆钮，配置页落位柔滑居中，水滴拖动期间锁位零飘移）；原日志页升级为底部上浮极简深海烟熏玻璃抽屉，直连后台全局持久队列不丢 SIP 实时信令，修复 800 行停滚、支持手动上滑暂停滚底与清空二次确认。
+- **顶栏单胶囊三态交互与失败闭环**：离线态补电源图标一键直连，未开日志连接失败时弹出最多 2 行可读错误条（1 步查看日志，已开或看过日志自动收起不挡视线）；连接中/在线态点击胶囊展开 `152dp` 精简浮窗（通道、网络、查看日志、断开/取消），活跃通话中底部切换为红底 `挂断下线`。
+- **配置页在线锁定与信息架构重构**：在线态统一锁定隧道参数（`断开后可修改`）并支持只读查看 `SOCKS5` 弹窗，仅 `SMSC` 保持在线可改并同行标注 `即时生效`；保留 `Shizuku AID` 双按钮，OMAPI 右上角改可点击 `🔑 签名指纹` 胶囊，多 IMSI 迁回「当前 SIM / eSIM」统一为 `多 IMSI · PLMN 位置切换`（持久化目标 PLMN），诊断卡片同步瘦身并附 `>_ 查看日志`。
+- **分级日志脱敏、对比度与体验止血**：诊断日志改为三类分级脱敏（源头剥离密钥/代理密码/短信正文，保留公共 `SMSC` 与 SIP/NAI 域名便于排障，IMSI/NAI 结构化半脱敏）；全应用补齐 WCAG 语义色对比度与浅色玻璃轮廓、浮层触摸穿透拦截、浅色全屏通话状态栏反色、统一复制反馈（按钮原地 1.2s `✓ 已复制` / 隐式复制顶部轻量玻璃胶囊）以及通知/麦克风权限永久拒绝跳转系统设置。
+- **既有核心能力（v2.4.0 基线）**：完整 USIM/ISIM AID 发现与 Shizuku 一键读取、USB OTG CCID 读卡器直连与 USAT 切号、SOCKS5 UDP 代理与远端域名直传（`ATYP=0x03`）及内联延迟探测、IMS 在线号码解析与反向被动 TCP/IPsec SA 稳定性加固。
 
 ## 快速启用
 
 ### 方式一：手机卡槽 OMAPI（eSTK.me 等支持自定义 ARA-M 的卡）
 1. 使用自己的签名证书对 Release 未签名 APK 签名并安装（同一签名升级时无需重写 ARA-M）
-2. 手机 SIM 工具箱 → **eSTK.ME → Settings → ARA-M SHA-1**，填入应用内「配置 → 卡侧开通与签名指纹」展示的证书 SHA-1
+2. 手机 SIM 工具箱 → **eSTK.ME → Settings → ARA-M SHA-1**，填入应用内「配置 → 当前 SIM / eSIM 右上角 `🔑 签名指纹`」展示的证书 SHA-1
 3. 若卡片拒绝 7 字节部分 AID 且 ROM 禁用默认 EF_DIR 通道，可在配置页使用内置回退、Shizuku 一键获取，或在高级参数中手动填写完整 AID
 
 ### 方式二：USB OTG CCID 读卡器（免 OMAPI / 免 ARA-M）
@@ -36,7 +36,7 @@
 - 用户态 ESP / IP / UDP / TCP / 内层 SIP IPsec，不占用系统 VPN
 - 完整 SMS over IMS（中英文、超长拼接、送达回执）
 - 应用内语音通话（AMR-WB/NB、G.711、DTMF、彩铃）
-- 诊断日志自动脱敏（隐藏号码、IMSI、代理凭证与认证数据）
+- 分级诊断日志脱敏（剥离密钥、代理凭证与短信正文，保留排障域名与公共 SMSC，半脱敏 IMSI/NAI）
 
 ## 📚 知识库（docs/）
 - [01-estkme-ara-m.md](docs/01-estkme-ara-m.md) — ARA-M 机制、各卡生态对比、eSTK.me 写入实测全流程
