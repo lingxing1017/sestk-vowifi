@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import com.furwolf.openvowifi.data.CallLogEntity
 import com.furwolf.openvowifi.data.CallLogRepository
 import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
+import com.furwolf.openvowifi.ui.components.LiquidDockFabSize
 import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
@@ -183,7 +184,7 @@ fun DialerScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(glass.danger)
+                            .background(glass.dangerFill)
                             .clickable(onClick = onRequestMicPermission)
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
@@ -191,7 +192,7 @@ fun DialerScreen(
                             text = "授权",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            color = glass.onDangerFill
                         )
                     }
                 }
@@ -337,14 +338,14 @@ fun DialerScreen(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(glass.danger)
+                        .background(glass.dangerFill)
                         .clickable {
                             onDeleteCallLog(target.id)
                             pendingDelete = null
                         }
                         .padding(horizontal = 18.dp, vertical = 9.dp)
                 ) {
-                    Text("删除", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text("删除", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = glass.onDangerFill)
                 }
             }
         }
@@ -379,14 +380,14 @@ fun DialerScreen(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(glass.danger)
+                        .background(glass.dangerFill)
                         .clickable {
                             onClearCallLogs()
                             showClearDialog = false
                         }
                         .padding(horizontal = 18.dp, vertical = 9.dp)
                 ) {
-                    Text("清空", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text("清空", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = glass.onDangerFill)
                 }
             }
         }
@@ -566,9 +567,10 @@ fun DialpadGlassSheet(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(40.dp)
+                                .shadow(if (glass.isDark) 0.dp else 2.dp, CircleShape)
                                 .clip(CircleShape)
                                 .background(glass.keyBg)
-                                .border(BorderStroke(1.dp, glass.rimTop), CircleShape)
+                                .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
                                 .combinedClickable(
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -616,9 +618,10 @@ fun DialpadGlassSheet(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(54.dp)
+                                    .shadow(if (glass.isDark) 0.dp else 2.dp, CircleShape)
                                     .clip(CircleShape)
                                     .background(glass.keyBg)
-                                    .border(BorderStroke(1.dp, glass.rimTop), CircleShape)
+                                    .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
                                     .combinedClickable(
                                         onClick = {
                                             playKeyFeedback(digit)
@@ -672,9 +675,10 @@ fun DialpadGlassSheet(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(56.dp)
+                        .shadow(if (glass.isDark) 0.dp else 2.dp, CircleShape)
                         .clip(CircleShape)
                         .background(glass.keyBg)
-                        .border(BorderStroke(1.dp, glass.rimTop), CircleShape)
+                        .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
                         .clickable {
                             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                             pasteFromClipboard()
@@ -714,8 +718,8 @@ fun DialpadGlassSheet(
                     )
                 }
 
-                // 右侧与左 56dp 粘贴键对称预留位（由上层常驻 FAB 精准落位）
-                Spacer(Modifier.size(56.dp))
+                // 右侧与 A1 60dp 悬浮圆钮对齐预留位（由上层常驻 FAB 精准落位）
+                Spacer(Modifier.size(LiquidDockFabSize))
             }
         }
     }
@@ -739,8 +743,8 @@ private fun CallLogGlassCard(
         else -> Icons.AutoMirrored.Rounded.CallMissed
     }
     val (badgeBg, badgeTint) = when {
-        isMissedOrFailed -> glass.dangerBg to glass.danger
-        item.status == CallLogRepository.STATUS_CONNECTED -> glass.onlineBg to glass.callGreen
+        isMissedOrFailed -> glass.dangerBg to glass.dangerOnSoft
+        item.status == CallLogRepository.STATUS_CONNECTED -> glass.onlineBg to glass.onlineFg
         else -> glass.skySoft to glass.muted
     }
     val statusLabel = when (item.status) {
@@ -821,7 +825,7 @@ private fun CallLogGlassCard(
                 Icon(
                     imageVector = Icons.Rounded.Call,
                     contentDescription = "立即回拨",
-                    tint = glass.callGreen,
+                    tint = glass.onlineFg,
                     modifier = Modifier.size(18.dp)
                 )
             }
