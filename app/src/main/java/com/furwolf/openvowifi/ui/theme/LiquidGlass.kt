@@ -49,6 +49,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -90,19 +92,28 @@ data class LiquidGlassColors(
     // 品牌与语义色（accent 用于文字/图标/标签高光；accentFill 用于实心按钮/FAB/开关/发信气泡）
     val accent: Color,
     val accentFill: Color,
+    val accentOnSoft: Color,
     val accentStrong: Color,
     val onAccent: Color,
     val accentSoft: Color,
     val sky: Color,
+    val skyOnSoft: Color,
     val skySoft: Color,
     val online: Color,
     val onlineFg: Color,
     val onlineBg: Color,
     val warn: Color,
+    val warnFill: Color,
+    val onWarnFill: Color,
     val warnBg: Color,
     val danger: Color,
+    val dangerFill: Color,
+    val onDangerFill: Color,
+    val dangerOnSoft: Color,
     val dangerBg: Color,
     val callGreen: Color,
+    val switchOffTrack: Color,
+    val switchOffRim: Color,
     // 轻透玻璃填充（API 31+ 实时模糊 / API <31 高雾降级）
     val glassCard: Color,
     val glassDock: Color,
@@ -110,11 +121,15 @@ data class LiquidGlassColors(
     val glassDialog: Color,
     val glassInput: Color,
     val glassPillActive: Color,
+    val incomingBubbleBg: Color,
     val keyBg: Color,
     // 折光高光边与阴影
     val rimTop: Color,
     val rimBottom: Color,
+    val rimOuter: Color,
     val rimSubtle: Color,
+    val keyRim: Color,
+    val inputRim: Color,
     val topSheen: Color,
     val shadowAmbient: Color,
     // 深海烟熏玻璃日志终端
@@ -146,29 +161,42 @@ val LightLiquidGlassColors = LiquidGlassColors(
     muted = Color(0xFF3D546D),
     accent = Color(0xFF007A6E),
     accentFill = Color(0xFF007A6E),
+    accentOnSoft = Color(0xFF005F56),
     accentStrong = Color(0xFF00665C),
     onAccent = Color.White,
     accentSoft = Color(0xFF007A6E).copy(alpha = 0.12f),
     sky = Color(0xFF0284C7),
+    skyOnSoft = Color(0xFF0369A1),
     skySoft = Color(0xFF0284C7).copy(alpha = 0.13f),
     online = Color(0xFF10B981),
     onlineFg = Color(0xFF046C4E),
     onlineBg = Color(0xFF10B981).copy(alpha = 0.15f),
     warn = Color(0xFFD97706),
+    warnFill = Color(0xFFB45309),
+    onWarnFill = Color.White,
     warnBg = Color(0xFFF59E0B).copy(alpha = 0.16f),
     danger = Color(0xFFDC2626),
+    dangerFill = Color(0xFFDC2626),
+    onDangerFill = Color.White,
+    dangerOnSoft = Color(0xFFB91C1C),
     dangerBg = Color(0xFFDC2626).copy(alpha = 0.12f),
     callGreen = Color(0xFF18A058),
+    switchOffTrack = Color(0xFF94A3B8),
+    switchOffRim = Color(0xFF0F2D50).copy(alpha = 0.28f),
     glassCard = Color.White.copy(alpha = if (SupportsNativeBackdropBlur) 0.44f else 0.78f),
     glassDock = Color.White.copy(alpha = if (SupportsNativeBackdropBlur) 0.52f else 0.86f),
     glassSheet = Color(0xFFF7FBFF).copy(alpha = if (SupportsNativeBackdropBlur) 0.72f else 0.93f),
     glassDialog = Color(0xFFF7FBFF).copy(alpha = 0.92f),
-    glassInput = Color.White.copy(alpha = 0.68f),
-    glassPillActive = Color.White.copy(alpha = 0.92f),
-    keyBg = Color.White.copy(alpha = 0.68f),
-    rimTop = Color.White.copy(alpha = 0.92f),
+    glassInput = Color.White.copy(alpha = 0.72f),
+    glassPillActive = Color.White.copy(alpha = 0.94f),
+    incomingBubbleBg = Color.White.copy(alpha = 0.88f),
+    keyBg = Color.White.copy(alpha = 0.82f),
+    rimTop = Color.White.copy(alpha = 0.88f),
     rimBottom = Color.White.copy(alpha = 0.36f),
+    rimOuter = Color(0xFF0F2D50).copy(alpha = 0.11f),
     rimSubtle = Color(0xFF0F2D50).copy(alpha = 0.09f),
+    keyRim = Color(0xFF0F2D50).copy(alpha = 0.12f),
+    inputRim = Color(0xFF0F2D50).copy(alpha = 0.14f),
     topSheen = Color.White.copy(alpha = 0.48f),
     shadowAmbient = Color(0xFF0E2A4A),
     logBg = Color(0xFF0B1422).copy(alpha = 0.86f),
@@ -196,29 +224,42 @@ val DarkLiquidGlassColors = LiquidGlassColors(
     muted = Color(0xFF9398A2),
     accent = Color(0xFF34D399),
     accentFill = Color(0xFF0F766E),
+    accentOnSoft = Color(0xFF34D399),
     accentStrong = Color(0xFF14B8A6),
     onAccent = Color.White,
     accentSoft = Color(0xFF34D399).copy(alpha = 0.14f),
     sky = Color(0xFF38BDF8),
+    skyOnSoft = Color(0xFF38BDF8),
     skySoft = Color(0xFF38BDF8).copy(alpha = 0.15f),
     online = Color(0xFF10B981),
     onlineFg = Color(0xFF34D399),
     onlineBg = Color(0xFF10B981).copy(alpha = 0.16f),
     warn = Color(0xFFF59E0B),
+    warnFill = Color(0xFFB45309),
+    onWarnFill = Color.White,
     warnBg = Color(0xFFF59E0B).copy(alpha = 0.15f),
     danger = Color(0xFFF87171),
+    dangerFill = Color(0xFFDC2626),
+    onDangerFill = Color.White,
+    dangerOnSoft = Color(0xFFFCA5A5),
     dangerBg = Color(0xFFEF4444).copy(alpha = 0.16f),
     callGreen = Color(0xFF18A058),
+    switchOffTrack = Color(0xFF4B5563),
+    switchOffRim = Color.White.copy(alpha = 0.16f),
     glassCard = Color(0xFF202228).copy(alpha = if (SupportsNativeBackdropBlur) 0.58f else 0.86f),
     glassDock = Color(0xFF22242B).copy(alpha = if (SupportsNativeBackdropBlur) 0.70f else 0.90f),
     glassSheet = Color(0xFF16181D).copy(alpha = if (SupportsNativeBackdropBlur) 0.86f else 0.95f),
     glassDialog = Color(0xFF191B21).copy(alpha = 0.95f),
     glassInput = Color(0xFF0B0C10).copy(alpha = 0.62f),
     glassPillActive = Color.White.copy(alpha = 0.12f),
+    incomingBubbleBg = Color(0xFF202228).copy(alpha = if (SupportsNativeBackdropBlur) 0.58f else 0.86f),
     keyBg = Color.White.copy(alpha = 0.08f),
     rimTop = Color.White.copy(alpha = 0.12f),
     rimBottom = Color.White.copy(alpha = 0.05f),
+    rimOuter = Color.White.copy(alpha = 0.10f),
     rimSubtle = Color.White.copy(alpha = 0.07f),
+    keyRim = Color.White.copy(alpha = 0.12f),
+    inputRim = Color.White.copy(alpha = 0.11f),
     topSheen = Color.White.copy(alpha = 0.03f),
     shadowAmbient = Color.Black,
     logBg = Color(0xFF0C0D11).copy(alpha = 0.90f),
@@ -468,7 +509,24 @@ fun LiquidGlassBackdrop(
 }
 
 /**
- * 轻透液态琉璃卡片：顶部折光高光边 + 微弱内顶光泽 + 可选悬浮级实时模糊。
+ * UI-001: 拦截空白区域未消费的点击与拖动事件，防止浮层（通话浮层/上浮面板/拨号盘）穿透到底层页面，
+ * 同时不抢占内部子组件在 Main 阶段的正常点击与列表滚动。
+ */
+fun Modifier.blockUnderlyingTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            event.changes.forEach { change ->
+                if (!change.isConsumed) {
+                    change.consume()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 轻透液态琉璃卡片：顶部折光高光边 + 浅色外轮廓压边防白叠白 + 微弱内顶光泽 + 可选悬浮级实时模糊。
  */
 @Composable
 fun GlassCard(
@@ -485,7 +543,13 @@ fun GlassCard(
     content: @Composable BoxScope.() -> Unit
 ) {
     val glass = LiquidGlassTheme.colors
-    val rimBrush = Brush.verticalGradient(listOf(borderColorTop, borderColorBottom))
+    val useLightOuterRim = !glass.isDark && borderColorTop == glass.rimTop && borderColorBottom == glass.rimBottom
+    val rimBrush = if (useLightOuterRim) {
+        Brush.verticalGradient(listOf(glass.rimOuter, glass.rimOuter))
+    } else {
+        Brush.verticalGradient(listOf(borderColorTop, borderColorBottom))
+    }
+    val effectiveShadow = if (!glass.isDark && shadowElevation == 0.dp) 3.dp else shadowElevation
     val sheenBrush = Brush.verticalGradient(
         colorStops = arrayOf(
             0.0f to glass.topSheen,
@@ -496,12 +560,12 @@ fun GlassCard(
     Box(
         modifier = modifier
             .then(
-                if (shadowElevation > 0.dp) {
+                if (effectiveShadow > 0.dp) {
                     Modifier.shadow(
-                        elevation = shadowElevation,
+                        elevation = effectiveShadow,
                         shape = shape,
-                        ambientColor = glass.shadowAmbient.copy(alpha = if (glass.isDark) 0.45f else 0.14f),
-                        spotColor = glass.shadowAmbient.copy(alpha = if (glass.isDark) 0.45f else 0.14f)
+                        ambientColor = glass.shadowAmbient.copy(alpha = if (glass.isDark) 0.45f else 0.12f),
+                        spotColor = glass.shadowAmbient.copy(alpha = if (glass.isDark) 0.45f else 0.12f)
                     )
                 } else {
                     Modifier
@@ -595,6 +659,7 @@ fun GlassSheet(
 
     Box(
         modifier = modifier
+            .blockUnderlyingTouches()
             .shadow(
                 elevation = 20.dp,
                 shape = shape,
