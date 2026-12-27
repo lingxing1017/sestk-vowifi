@@ -33,7 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -102,17 +102,21 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 悬浮底栏高度与内容区统一底部避让常量（60dp 底栏 + 14dp 底距 + 14dp 间距 = 88dp），
- * 确保短信、电话、配置、日志四页底部到底栏的视觉间距 100% 一致。
+ * A1 紧凑 3-Tab 悬浮底栏与同行等高 60dp 圆形 FAB 布局常量：
+ * - 底栏宽 252dp（单格 84dp），高 60dp；右侧同行 60dp FAB（间距 12dp），组合宽 324dp
+ * - 内容区底部统一避让 96dp（60dp + 18dp 底距 + 18dp 内容间距），全 3 页一致且释放垂直空间
  */
 val LiquidDockHeight = 60.dp
-val LiquidDockBottomMargin = 14.dp
-val LiquidDockContentGap = 14.dp
+val LiquidDockCompactWidth = 252.dp
+val LiquidDockFabSize = 60.dp
+val LiquidDockFabGap = 12.dp
+val LiquidDockBottomMargin = 18.dp
+val LiquidDockContentGap = 18.dp
 val LiquidDockBottomClearance = LiquidDockHeight + LiquidDockBottomMargin + LiquidDockContentGap
 
 /**
- * 固定 4 Tab 悬浮液态玻璃底栏（结构 1）：
- * - 四页总宽与 4 个 Tab 坐标 100% 恒定零位移
+ * A1 紧凑 3-Tab 悬浮液态玻璃底栏（短信 ｜ 电话 ｜ 配置）：
+ * - 拖动水滴期间通过 onScrubStateChanged(true) 锁定底栏水平坐标不飘移，松手后再居中/让位
  * - 按住/拖动瞬间溢出底栏上下边界，膨胀为透明凸透镜液态水滴
  * - 速度驱动果冻拉伸/聚拢 + 边缘橡皮筋阻力 + 弹簧回弹 + 触觉反馈
  * - 双层像素级裁剪分色（水滴外线框图标，水滴内彩色实心微放大 ~1.085×，零重影）
@@ -124,6 +128,7 @@ fun LiquidGlassDock(
     unreadCount: Int,
     visible: Boolean,
     onSelectTab: (Int) -> Unit,
+    onScrubStateChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(
@@ -135,7 +140,8 @@ fun LiquidGlassDock(
         LiquidGlassDockCore(
             selectedTab = selectedTab,
             unreadCount = unreadCount,
-            onSelectTab = onSelectTab
+            onSelectTab = onSelectTab,
+            onScrubStateChanged = onScrubStateChanged
         )
     }
 }
@@ -213,7 +219,8 @@ private fun buildLiquidLensRenderEffect(
 private fun LiquidGlassDockCore(
     selectedTab: Int,
     unreadCount: Int,
-    onSelectTab: (Int) -> Unit
+    onSelectTab: (Int) -> Unit,
+    onScrubStateChanged: (Boolean) -> Unit
 ) {
     val glass = LiquidGlassTheme.colors
     val backdrop = LocalGlassBackdrop.current
@@ -233,13 +240,13 @@ private fun LiquidGlassDockCore(
         listOf(
             DockTabSpec("短信", DockIcons.SmsOutline, DockIcons.SmsFilled),
             DockTabSpec("电话", DockIcons.DialpadOutline, DockIcons.DialpadFilled),
-            DockTabSpec("配置", DockIcons.TuneOutline, DockIcons.TuneFilled),
-            DockTabSpec("日志", DockIcons.TerminalOutline, DockIcons.TerminalFilled)
+            DockTabSpec("配置", DockIcons.TuneOutline, DockIcons.TuneFilled)
         )
     }
 
-    val currentTabState by rememberUpdatedState(selectedTab)
+    val currentTabState by rememberUpdatedState(selectedTab.coerceIn(0, tabs.lastIndex))
     val onSelectTabState by rememberUpdatedState(onSelectTab)
+    val onScrubChangedState by rememberUpdatedState(onScrubStateChanged)
 
     var dockSize by remember { mutableStateOf(IntSize.Zero) }
     var dockRootPos by remember { mutableStateOf(Offset.Zero) }
@@ -260,16 +267,16 @@ private fun LiquidGlassDockCore(
     var lensMag by remember { mutableFloatStateOf(1f) }
     var liquidProgress by remember { mutableFloatStateOf(0f) }
 
-    fun slotWidthPx(totalW: Float): Float = ((totalW - dockPadPx * 2f) / 4f).coerceAtLeast(1f)
+    fun slotWidthPx(totalW: Float): Float = ((totalW - dockPadPx * 2f) / tabs.size.toFloat()).coerceAtLeast(1f)
 
     fun tabCenterX(tabIdx: Int, totalW: Float): Float {
         val sw = slotWidthPx(totalW)
-        return dockPadPx + (tabIdx.coerceIn(0, 3) + 0.5f) * sw
+        return dockPadPx + (tabIdx.coerceIn(0, tabs.lastIndex) + 0.5f) * sw
     }
 
     fun rubberBandX(rawX: Float, totalW: Float): Float {
         val minX = tabCenterX(0, totalW)
-        val maxX = tabCenterX(3, totalW)
+        val maxX = tabCenterX(tabs.lastIndex, totalW)
         return when {
             rawX < minX -> minX - (minX - rawX) * 0.28f
             rawX > maxX -> maxX + (rawX - maxX) * 0.28f
@@ -392,8 +399,7 @@ private fun LiquidGlassDockCore(
 
     Box(
         modifier = Modifier
-            .widthIn(max = 520.dp)
-            .fillMaxWidth()
+            .width(LiquidDockCompactWidth)
             .height(dockHeightDp)
             .onSizeChanged { newSize ->
                 dockSize = newSize
@@ -414,37 +420,42 @@ private fun LiquidGlassDockCore(
                     val totalW = size.width.toFloat().coerceAtLeast(1f)
                     val sw = slotWidthPx(totalW)
                     pointerDown = true
-                    val pressRelX = down.position.x
-                    targetX = rubberBandX(pressRelX, totalW)
-                    val pressedTab = ((pressRelX - dockPadPx) / sw).toInt().coerceIn(0, 3)
-                    if (pressedTab != currentTabState) {
-                        performScrubHaptic()
-                        onSelectTabState(pressedTab)
-                    } else {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    }
-                    animRunning = true
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            pointerDown = false
-                            targetX = tabCenterX(currentTabState, totalW)
-                            hopUntilNanos = 0L
-                            animRunning = true
-                            break
-                        }
-                        if (abs(change.position.x - down.position.x) > 4f) {
-                            change.consume()
-                        }
-                        val relX = change.position.x
-                        targetX = rubberBandX(relX, totalW)
-                        val hoveredTab = ((relX - dockPadPx) / sw).toInt().coerceIn(0, 3)
-                        if (hoveredTab != currentTabState) {
+                    onScrubChangedState(true)
+                    try {
+                        val pressRelX = down.position.x
+                        targetX = rubberBandX(pressRelX, totalW)
+                        val pressedTab = ((pressRelX - dockPadPx) / sw).toInt().coerceIn(0, tabs.lastIndex)
+                        if (pressedTab != currentTabState) {
                             performScrubHaptic()
-                            onSelectTabState(hoveredTab)
+                            onSelectTabState(pressedTab)
+                        } else {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         }
+                        animRunning = true
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                break
+                            }
+                            if (abs(change.position.x - down.position.x) > 4f) {
+                                change.consume()
+                            }
+                            val relX = change.position.x
+                            targetX = rubberBandX(relX, totalW)
+                            val hoveredTab = ((relX - dockPadPx) / sw).toInt().coerceIn(0, tabs.lastIndex)
+                            if (hoveredTab != currentTabState) {
+                                performScrubHaptic()
+                                onSelectTabState(hoveredTab)
+                            }
+                            animRunning = true
+                        }
+                    } finally {
+                        pointerDown = false
+                        onScrubChangedState(false)
+                        targetX = tabCenterX(currentTabState, totalW)
+                        hopUntilNanos = 0L
                         animRunning = true
                     }
                 }
@@ -781,12 +792,12 @@ private fun DockTabsRow(
                                     translationY = (-4).dp.toPx()
                                 }
                                 .clip(CircleShape)
-                                .background(glass.danger)
+                                .background(glass.dangerFill)
                                 .padding(horizontal = 4.dp, vertical = 1.dp)
                         ) {
                             Text(
                                 text = if (unreadCount > 99) "99+" else unreadCount.toString(),
-                                color = Color.White,
+                                color = glass.onDangerFill,
                                 fontSize = 9.sp,
                                 lineHeight = 10.sp,
                                 fontWeight = FontWeight.Bold
@@ -831,11 +842,11 @@ fun LiquidGlassFab(
         label = "fabContent"
     )
     val shadowDp by animateDpAsState(
-        targetValue = if (neutralGlass) 0.dp else 12.dp,
+        targetValue = if (neutralGlass) (if (glass.isDark) 0.dp else 2.dp) else 12.dp,
         animationSpec = tween(200),
         label = "fabShadow"
     )
-    val borderColor = if (neutralGlass) glass.rimTop else Color.White.copy(alpha = if (glass.isDark) 0.24f else 0.45f)
+    val borderColor = if (neutralGlass) glass.keyRim else Color.White.copy(alpha = if (glass.isDark) 0.24f else 0.45f)
 
     AnimatedVisibility(
         visible = visible,
@@ -846,7 +857,7 @@ fun LiquidGlassFab(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(56.dp)
+                .size(LiquidDockFabSize)
                 .shadow(
                     elevation = shadowDp,
                     shape = CircleShape,
