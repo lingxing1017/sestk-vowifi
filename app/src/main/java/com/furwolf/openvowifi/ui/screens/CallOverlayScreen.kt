@@ -1,5 +1,7 @@
 package com.furwolf.openvowifi.ui.screens
 
+import android.app.Activity
+import android.content.ContextWrapper
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -39,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -57,12 +60,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.furwolf.openvowifi.ims.ImsSipClient
+import com.furwolf.openvowifi.ui.theme.blockUnderlyingTouches
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -82,6 +89,23 @@ fun CallOverlayScreen(
     var showDtmf by remember(call.callId) { mutableStateOf(false) }
     var dtmfEcho by remember(call.callId) { mutableStateOf("") }
     var elapsedSec by remember(call.callId, call.startedAtMs) { mutableLongStateOf(0L) }
+
+    // UI-013: 浅色模式下进入深海全屏通话浮层时，临时将系统状态栏与导航栏图标翻为浅色（白色），退出时立即还原
+    DisposableEffect(view) {
+        val window = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()
+            ?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        val prevLightNav = controller?.isAppearanceLightNavigationBars
+        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
+            if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
+        }
+    }
 
     LaunchedEffect(call.state, call.startedAtMs) {
         while (call.state == ImsSipClient.CallState.ACTIVE && call.startedAtMs > 0L) {
@@ -126,6 +150,8 @@ fun CallOverlayScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .blockUnderlyingTouches()
+            .semantics { isTraversalGroup = true }
             .drawBehind {
                 // 深海极光渐变底色
                 drawRect(
