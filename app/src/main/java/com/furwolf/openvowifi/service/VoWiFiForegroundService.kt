@@ -106,6 +106,14 @@ class VoWiFiForegroundService : Service() {
             private set
         @Volatile var currentCall: ImsSipClient.ActiveCallInfo? = null
             private set
+        @Volatile var lastErrorText: String? = null
+            private set
+        @Volatile var logSeq: Long = 0L
+            private set
+
+        fun dismissLastError() {
+            lastErrorText = null
+        }
 
         fun addListener(l: Listener) {
             listeners.add(l)
@@ -124,7 +132,10 @@ class VoWiFiForegroundService : Service() {
         }
 
         fun clearLogs() {
-            synchronized(logLock) { logLines.clear() }
+            synchronized(logLock) {
+                logLines.clear()
+                logSeq++
+            }
         }
 
         fun appendGlobalLog(line: String) {
@@ -132,6 +143,7 @@ class VoWiFiForegroundService : Service() {
             synchronized(logLock) {
                 if (logLines.size >= 800) logLines.removeFirst()
                 logLines.addLast(display)
+                logSeq++
             }
             for (l in listeners) l.onLogAppended(display)
         }
@@ -245,8 +257,9 @@ class VoWiFiForegroundService : Service() {
 
             ACTION_STOP -> {
                 val label = if (currentState == ConnState.CONNECTING) "已取消连接" else "未上线"
+                lastErrorText = null
                 appendGlobalLog("🔌 ${if (label == "已取消连接") label else "已主动断开 SESTK VoWiFi"}")
-                endSession(label)
+                endSession(label, errorReason = null)
             }
 
             ACTION_HANGUP_CALL -> {
@@ -260,8 +273,9 @@ class VoWiFiForegroundService : Service() {
 
             ACTION_START -> {
                 if (wantsOnline) return START_NOT_STICKY
+                lastErrorText = null
                 if (!setForegroundTypes("正在连接 ePDG…", microphone = false)) {
-                    endSession("系统未允许启动前台服务")
+                    endSession("系统未允许启动前台服务", errorReason = "系统未允许启动前台服务")
                     return START_NOT_STICKY
                 }
                 retryBudget.reset()
@@ -489,7 +503,9 @@ class VoWiFiForegroundService : Service() {
                     }
                 }
                 ensureCurrent()
-                val profile = checkNotNull(sim.readProfileInfo(emit)) { "无法读取活动 eSIM Profile" }
+                val profile = checkNotNull(sim.readProfileInfo(emit)) {
+                    if (isUsb) "无法读取 USB 读卡器中的 SIM 卡信息" else "无法读取当前 SIM / eSIM 卡信息"
+                }
                 ensureCurrent()
                 val epdg = IkeV2EpdgClient().connectAndAcquireImsConfig(
                     usimClient = sim,
@@ -552,6 +568,7 @@ class VoWiFiForegroundService : Service() {
                         activeSession = session
                         currentLearnedSmsc = client.learnedSmsc ?: profile.smscNumber
                         retryBudget.connected(SystemClock.elapsedRealtime())
+                        lastErrorText = null
                         updateState(ConnState.ONLINE, "IMS 已在线", label)
                         refreshForegroundNotification()
                     }
@@ -562,7 +579,7 @@ class VoWiFiForegroundService : Service() {
                 val reason = DiagnosticLog.forDisplay(e.message?.take(200) ?: "连接异常：${e.javaClass.simpleName}")
                 emit("❌ $reason")
                 onCurrent(epoch) {
-                    if (retryBudget.hasRetried) retryConnection(reason) else endSession(reason)
+                    if (retryBudget.hasRetried) retryConnection(reason) else endSession(reason, errorReason = reason)
                 }
             } finally {
                 if (!handedOff) {
@@ -589,7 +606,7 @@ class VoWiFiForegroundService : Service() {
         val retry = retryBudget.disconnected(SystemClock.elapsedRealtime())
         if (retry == null) {
             appendGlobalLog("❌ 自动重连次数已用完，可检查网络后手动上线")
-            endSession("重连未成功 · 请检查网络后重试")
+            endSession("重连未成功 · 请检查网络后重试", errorReason = "重连未成功 · 请检查网络后重试")
             return
         }
         invalidateSession()
@@ -923,8 +940,9 @@ class VoWiFiForegroundService : Service() {
         notifManager.createNotificationChannel(callChannel)
     }
 
-    private fun endSession(status: String) {
+    private fun endSession(status: String, errorReason: String? = null) {
         invalidateSession()
+        lastErrorText = errorReason
         updateState(ConnState.OFFLINE, status, "")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
