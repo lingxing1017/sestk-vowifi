@@ -318,9 +318,10 @@ internal object TunnelFixtures {
     }
 
     fun informational(live: IkeV2EpdgClient.LiveEpdgTunnel, msgId: Int, type: Int = 0,
-                      payload: ByteArray = ByteArray(0), peerKey: ByteArray = live.ikeKeys.skEr): ByteArray {
+                      payload: ByteArray = ByteArray(0), peerKey: ByteArray = live.ikeKeys.skEr,
+                      flags: Int = 0): ByteArray {
         val peer = live.ikeKeys.copy(skEi = peerKey, skAi = live.ikeKeys.skAr)
-        val packet = IkeCrypto.buildEncryptedIkeMessage(peer, live.spiI, live.spiR, 37, 0, msgId, type, payload)
+        val packet = IkeCrypto.buildEncryptedIkeMessage(peer, live.spiI, live.spiR, 37, flags, msgId, type, payload)
         return if (live.useNonEspMarkerForIke) ByteArray(4) + packet else packet
     }
 

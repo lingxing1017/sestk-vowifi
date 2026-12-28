@@ -631,4 +631,94 @@ class EspTunnelReliabilityTest {
             assertTrue(socket.sent.isEmpty())
         }
     }
+
+    @Test
+    fun probeIkeDpdAuthenticatesResponderReplyAndTimesOutWhenUnanswered() {
+        val socket = FixtureSocket()
+        val live = live(socket)
+        EspTunnel(live) {}.use { tunnel ->
+            tunnel.start()
+
+            val probeResult = java.util.concurrent.atomic.AtomicReference<Boolean?>()
+            val worker = Thread {
+                probeResult.set(tunnel.probeIkeDpd(timeoutMs = 2_000L))
+            }.apply { start() }
+
+            val dpdReqWire = socket.sent.nextFixture()
+            val dpdReq = dpdReqWire.copyOfRange(4, dpdReqWire.size)
+            assertEquals(37, dpdReq[18].toInt() and 0xff)
+            assertEquals(0x08, dpdReq[19].toInt() and 0xff) // Initiator request
+            val msgId = ByteBuffer.wrap(dpdReq, 20, 4).int
+            assertArrayEquals(ByteArray(0), decryptReply(live, dpdReqWire))
+
+            // Forged key and mismatched msgId responses must be ignored.
+            socket.enqueue(informational(live, msgId, peerKey = key(20, 199), flags = 0x20))
+            socket.enqueue(informational(live, msgId + 1, flags = 0x20))
+            Thread.sleep(40L)
+            assertNull(probeResult.get())
+
+            // Authentic responder reply with matching msgId unblocks probeIkeDpd -> true.
+            socket.enqueue(informational(live, msgId, flags = 0x20))
+            worker.join(3_000L)
+            assertEquals(true, probeResult.get())
+
+            // Unanswered probe times out cleanly -> false.
+            assertFalse(tunnel.probeIkeDpd(timeoutMs = 120L))
+        }
+    }
+
+    @Test
+    fun fixedFourTupleReconnectAdvancesIsnAndClearsChallengeAckWithRst() {
+        val socket = FixtureSocket()
+        val live = live(socket)
+        EspTunnel(live) {}.use { tunnel ->
+            val sa = innerSa(73, ealg = "null").copy(serverPortC = 7001, serverPortS = 7000)
+            tunnel.innerSipSa = sa
+            tunnel.start()
+
+            var outerSeq = 1
+            var innerSeq = 1
+            fun enqueuePeerTcp(seq: Long, ack: Long, flags: Int) {
+                val seg = tcp(srcPort = sa.serverPortS, dstPort = sa.clientPortC, seq = seq, ack = ack, flags = flags)
+                socket.enqueue(outerEsp(live, ipv4(innerEsp(sa, seg, innerSeq++, spi = sa.clientSpiC, nextHeader = 6), outerSeq, protocol = 50), outerSeq++))
+            }
+
+            // First connection on fixed 4-tuple (clientPortC -> 7000).
+            val firstRef = java.util.concurrent.atomic.AtomicReference<EspTunnel.TcpConn?>()
+            val opener1 = Thread {
+                firstRef.set(tunnel.openTcp(sa.clientPortC, sa.serverPortS, useInnerIpsec = true, timeoutMs = 2_000L))
+            }.apply { start() }
+            val syn1 = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            enqueuePeerTcp(seq = 3000L, ack = syn1.seq + 1L, flags = 0x12)
+            unwrapOutboundTcp(live, socket.sent.nextFixture(), sa) // handshake ACK
+            opener1.join(2_000L)
+            val firstConn = firstRef.get() ?: throw AssertionError("First handshake failed")
+            firstConn.reset()
+            unwrapOutboundTcp(live, socket.sent.nextFixture(), sa) // RST
+
+            // Reconnect on the exact same 4-tuple: ISN must jump ahead by >= 65536, and Challenge ACK triggers RFC 5961 RST.
+            val secondRef = java.util.concurrent.atomic.AtomicReference<EspTunnel.TcpConn?>()
+            val opener2 = Thread {
+                secondRef.set(tunnel.openTcp(sa.clientPortC, sa.serverPortS, useInnerIpsec = true, timeoutMs = 1_200L))
+            }.apply { start() }
+            val syn2Attempt1 = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            val isnAdvance = ((syn2Attempt1.seq - (syn1.seq + 1L)).toInt())
+            assertTrue("Expected monotonic ISN jump >= 65536, got $isnAdvance", isnAdvance >= 65_536)
+
+            // Peer replies with a Challenge ACK instead of SYN+ACK.
+            val challengeAckNum = 777_777L
+            enqueuePeerTcp(seq = 4000L, ack = challengeAckNum, flags = 0x10)
+            val rfc5961Rst = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            assertEquals(0x04, rfc5961Rst.flags)
+            assertEquals(challengeAckNum, rfc5961Rst.seq)
+
+            // Second SYN attempt now receives SYN+ACK and connects cleanly.
+            val syn2Attempt2 = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            assertEquals(0x02, syn2Attempt2.flags)
+            enqueuePeerTcp(seq = 5000L, ack = syn2Attempt2.seq + 1L, flags = 0x12)
+            unwrapOutboundTcp(live, socket.sent.nextFixture(), sa) // handshake ACK
+            opener2.join(2_000L)
+            assertTrue(secondRef.get()?.connected == true)
+        }
+    }
 }
