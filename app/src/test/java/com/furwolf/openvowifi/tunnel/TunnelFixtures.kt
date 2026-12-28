@@ -123,6 +123,17 @@ internal object TunnelFixtures {
         return header + payload
     }
 
+    fun ipv6(payload: ByteArray, nextHeader: Int = 6): ByteArray =
+        ByteBuffer.allocate(40 + payload.size)
+            .putInt(0x6000_0000)
+            .putShort(payload.size.toShort())
+            .put(nextHeader.toByte())
+            .put(64)
+            .put(v6Source)
+            .put(v6Target)
+            .put(payload)
+            .array()
+
     fun ipv6Fragment(payload: ByteArray, id: Int, nextHeader: Int, offset: Int = 0, more: Boolean = false): ByteArray {
         val hopByHop = byteArrayOf(44, 0, 1, 4, 0, 0, 0, 0) // Hop-by-Hop with PadN
         val fragment = ByteBuffer.allocate(8).put(nextHeader.toByte()).put(0)
@@ -144,13 +155,26 @@ internal object TunnelFixtures {
         val payload: ByteArray
     )
 
+    data class OutboundTcp(
+        val innerSpi: Long?,
+        val innerSeq: Int?,
+        val srcPort: Int,
+        val dstPort: Int,
+        val seq: Long,
+        val ack: Long,
+        val flags: Int,
+        val mssOption: Int?,
+        val payload: ByteArray
+    )
+
     fun tcp(
         srcPort: Int,
         dstPort: Int,
         seq: Long,
         ack: Long,
         flags: Int,
-        payload: ByteArray = ByteArray(0)
+        payload: ByteArray = ByteArray(0),
+        ipv6: Boolean = false
     ): ByteArray {
         val seg = ByteBuffer.allocate(20 + payload.size)
             .putShort(srcPort.toShort())
@@ -164,7 +188,11 @@ internal object TunnelFixtures {
             .putShort(0)
             .put(payload)
             .array()
-        val pseudo = ByteBuffer.allocate(12).put(v4Source).put(v4Target).put(0).put(6).putShort(seg.size.toShort()).array()
+        val pseudo = if (ipv6) {
+            ByteBuffer.allocate(40).put(v6Source).put(v6Target).putInt(seg.size).putInt(6).array()
+        } else {
+            ByteBuffer.allocate(12).put(v4Source).put(v4Target).put(0).put(6).putShort(seg.size.toShort()).array()
+        }
         ByteBuffer.wrap(seg).putShort(16, checksum(pseudo + seg).toShort())
         return seg
     }
@@ -191,12 +219,7 @@ internal object TunnelFixtures {
         return body + mac.doFinal(body).copyOf(12)
     }
 
-    fun unwrapOutboundInnerTcp(
-        live: IkeV2EpdgClient.LiveEpdgTunnel,
-        sa: EspTunnel.InnerSipIpsecSa,
-        wire: ByteArray
-    ): OutboundInnerTcp {
-        // Outer ESP GCM uses childKeys.encrI (client outbound)
+    fun unwrapOuterEspInnerIp(live: IkeV2EpdgClient.LiveEpdgTunnel, wire: ByteArray): ByteArray {
         val outerHdr = wire.copyOfRange(0, 8)
         val iv = wire.copyOfRange(8, 16)
         val key = live.childKeys.encrI.copyOf(16)
@@ -206,21 +229,49 @@ internal object TunnelFixtures {
         cipher.updateAAD(outerHdr)
         val outerPlain = cipher.doFinal(wire.copyOfRange(16, wire.size))
         val outerPad = outerPlain[outerPlain.size - 2].toInt() and 0xff
-        val innerIp = outerPlain.copyOfRange(0, outerPlain.size - 2 - outerPad)
-        val ipHdrLen = (innerIp[0].toInt() and 0x0f) * 4
-        check((innerIp[9].toInt() and 0xff) == 50) { "Expected inner ESP (proto=50)" }
-        val innerEsp = innerIp.copyOfRange(ipHdrLen, innerIp.size)
-        val bodyLen = innerEsp.size - 12
-        val mac = Mac.getInstance("HmacSHA1")
-        mac.init(SecretKeySpec(sa.ik.copyOf(20), "HmacSHA1"))
-        val expectedIcv = mac.doFinal(innerEsp.copyOfRange(0, bodyLen)).copyOf(12)
-        check(expectedIcv.contentEquals(innerEsp.copyOfRange(bodyLen, innerEsp.size))) { "Inner ESP ICV mismatch" }
-        val innerSpi = ByteBuffer.wrap(innerEsp, 0, 4).int.toLong() and 0xffffffffL
-        val innerSeq = ByteBuffer.wrap(innerEsp, 4, 4).int
-        val innerPlain = innerEsp.copyOfRange(8, bodyLen)
-        val innerPad = innerPlain[innerPlain.size - 2].toInt() and 0xff
-        check((innerPlain[innerPlain.size - 1].toInt() and 0xff) == 6) { "Expected TCP (nextHeader=6)" }
-        val tcp = innerPlain.copyOfRange(0, innerPlain.size - 2 - innerPad)
+        return outerPlain.copyOfRange(0, outerPlain.size - 2 - outerPad)
+    }
+
+    fun unwrapOutboundTcp(
+        live: IkeV2EpdgClient.LiveEpdgTunnel,
+        wire: ByteArray,
+        sa: EspTunnel.InnerSipIpsecSa? = null
+    ): OutboundTcp {
+        val innerIp = unwrapOuterEspInnerIp(live, wire)
+        val version = (innerIp[0].toInt() ushr 4) and 0x0f
+        val ipHdrLen = if (version == 6) 40 else (innerIp[0].toInt() and 0x0f) * 4
+        val proto = if (version == 6) innerIp[6].toInt() and 0xff else innerIp[9].toInt() and 0xff
+
+        val innerSpi: Long?
+        val innerSeq: Int?
+        val tcp: ByteArray
+        if (proto == 50) {
+            val activeSa = requireNotNull(sa) { "Expected InnerSipIpsecSa for inner ESP packet" }
+            val innerEsp = innerIp.copyOfRange(ipHdrLen, innerIp.size)
+            val bodyLen = innerEsp.size - 12
+            val mac = Mac.getInstance("HmacSHA1")
+            mac.init(SecretKeySpec(activeSa.ik.copyOf(20), "HmacSHA1"))
+            val expectedIcv = mac.doFinal(innerEsp.copyOfRange(0, bodyLen)).copyOf(12)
+            check(expectedIcv.contentEquals(innerEsp.copyOfRange(bodyLen, innerEsp.size))) { "Inner ESP ICV mismatch" }
+            innerSpi = ByteBuffer.wrap(innerEsp, 0, 4).int.toLong() and 0xffffffffL
+            innerSeq = ByteBuffer.wrap(innerEsp, 4, 4).int
+            val innerPlain = if (activeSa.ealg.equals("null", ignoreCase = true)) {
+                innerEsp.copyOfRange(8, bodyLen)
+            } else {
+                val innerIv = innerEsp.copyOfRange(8, 24)
+                val innerCipher = Cipher.getInstance("AES/CBC/NoPadding")
+                innerCipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(activeSa.ck, "AES"), IvParameterSpec(innerIv))
+                innerCipher.doFinal(innerEsp.copyOfRange(24, bodyLen))
+            }
+            val innerPad = innerPlain[innerPlain.size - 2].toInt() and 0xff
+            check((innerPlain[innerPlain.size - 1].toInt() and 0xff) == 6) { "Expected TCP (nextHeader=6)" }
+            tcp = innerPlain.copyOfRange(0, innerPlain.size - 2 - innerPad)
+        } else {
+            check(proto == 6) { "Expected TCP (proto=6), got $proto" }
+            innerSpi = null
+            innerSeq = null
+            tcp = innerIp.copyOfRange(ipHdrLen, innerIp.size)
+        }
         val bb = ByteBuffer.wrap(tcp)
         val srcPort = bb.short.toInt() and 0xffff
         val dstPort = bb.short.toInt() and 0xffff
@@ -228,8 +279,31 @@ internal object TunnelFixtures {
         val ack = bb.int.toLong() and 0xffffffffL
         val dataOffset = ((tcp[12].toInt() ushr 4) and 0x0f) * 4
         val flags = tcp[13].toInt() and 0xff
+        val mssOption = if (dataOffset >= 24 && tcp[20] == 0x02.toByte() && tcp[21] == 0x04.toByte()) {
+            ((tcp[22].toInt() and 0xff) shl 8) or (tcp[23].toInt() and 0xff)
+        } else {
+            null
+        }
         val payload = tcp.copyOfRange(dataOffset, tcp.size)
-        return OutboundInnerTcp(innerSpi, innerSeq, srcPort, dstPort, seq, ack, flags, payload)
+        return OutboundTcp(innerSpi, innerSeq, srcPort, dstPort, seq, ack, flags, mssOption, payload)
+    }
+
+    fun unwrapOutboundInnerTcp(
+        live: IkeV2EpdgClient.LiveEpdgTunnel,
+        sa: EspTunnel.InnerSipIpsecSa,
+        wire: ByteArray
+    ): OutboundInnerTcp {
+        val unwrapped = unwrapOutboundTcp(live, wire, sa)
+        return OutboundInnerTcp(
+            innerSpi = requireNotNull(unwrapped.innerSpi),
+            innerSeq = requireNotNull(unwrapped.innerSeq),
+            srcPort = unwrapped.srcPort,
+            dstPort = unwrapped.dstPort,
+            seq = unwrapped.seq,
+            ack = unwrapped.ack,
+            flags = unwrapped.flags,
+            payload = unwrapped.payload
+        )
     }
 
     fun outerEsp(live: IkeV2EpdgClient.LiveEpdgTunnel, ip: ByteArray, seq: Int, next: Int = 4): ByteArray {
@@ -264,7 +338,7 @@ internal object TunnelFixtures {
         return payload + ByteArray(pad) { (it + 1).toByte() } + byteArrayOf(pad.toByte(), next.toByte())
     }
 
-    private fun checksum(bytes: ByteArray): Int {
+    fun checksum(bytes: ByteArray): Int {
         var sum = 0
         for (i in bytes.indices step 2) {
             sum += ((bytes[i].toInt() and 0xff) shl 8) or (bytes.getOrElse(i + 1) { 0 }.toInt() and 0xff)

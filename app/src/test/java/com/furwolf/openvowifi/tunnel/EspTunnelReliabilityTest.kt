@@ -1,8 +1,12 @@
 package com.furwolf.openvowifi.tunnel
 
+import com.furwolf.openvowifi.ike.DirectUdpTransport
+import com.furwolf.openvowifi.ike.IkeCrypto
+import com.furwolf.openvowifi.ike.ReceivedDatagram
 import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.ike.Socks5UdpTransport
 import com.furwolf.openvowifi.ike.Socks5UdpTransportTest
+import com.furwolf.openvowifi.ike.UdpTransport
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.decryptReply
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.espDelete
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.ikeDelete
@@ -10,6 +14,7 @@ import com.furwolf.openvowifi.tunnel.TunnelFixtures.informational
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.innerEsp
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.innerSa
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.ipv4
+import com.furwolf.openvowifi.tunnel.TunnelFixtures.ipv6
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.ipv6Fragment
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.key
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.live
@@ -18,6 +23,7 @@ import com.furwolf.openvowifi.tunnel.TunnelFixtures.sip
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.tcp
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.udp
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.unwrapOutboundInnerTcp
+import com.furwolf.openvowifi.tunnel.TunnelFixtures.unwrapOutboundTcp
 import java.io.IOException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -460,6 +466,169 @@ class EspTunnelReliabilityTest {
                 assertEquals(4500, targetPort)
                 assertArrayEquals(sipPayload, sipRx.nextFixture())
             }
+        }
+    }
+
+    @Test
+    fun computeTcpMssAdaptsToIpv6InnerIpsecOuterSuiteAndSocks5Overhead() {
+        val gcm = IkeCrypto.NegotiatedChildSuite(encrId = 20, encrKeyBits = 128, integId = 0)
+        val cbc256 = IkeCrypto.NegotiatedChildSuite(encrId = 12, encrKeyBits = 128, integId = 12)
+        val domainHdr = 7 + "epdg.epc.mnc020.mcc234.pub.3gppnetwork.org".length // 49B
+
+        data class Case(val v6: Boolean, val inner: Boolean, val ealg: String?, val suite: IkeCrypto.NegotiatedChildSuite, val proxied: Boolean, val socks5: Int, val expected: Int)
+        val cases = listOf(
+            Case(false, false, null, gcm, false, 0, 1120),
+            Case(true, true, "aes-cbc", cbc256, false, 0, 1028),
+            Case(true, true, "null", cbc256, true, domainHdr, 928),
+            Case(true, true, "aes-cbc", cbc256, true, domainHdr, 900),
+            Case(true, true, "null", gcm, true, domainHdr, 948),
+            Case(true, true, "des-ede3-cbc", gcm, true, domainHdr, 936),
+            Case(true, true, "aes-cbc", cbc256, true, 500, 536) // RFC floor clamp
+        )
+        for (c in cases) {
+            assertEquals(c.expected, EspTunnel.computeTcpMss(c.v6, c.inner, c.ealg, c.suite, c.proxied, c.socks5))
+        }
+    }
+
+    @Test
+    fun proxiedIpv6InnerIpsecTcpSegmentsLargeSipPayloadWithinOuterUdpBudget() {
+        val epdgDomain = "epdg.epc.mnc020.mcc234.pub.3gppnetwork.org"
+        val socks5HeaderBytes = 7 + epdgDomain.length
+        val socket = FixtureSocket()
+        val proxiedTransport = object : UdpTransport by DirectUdpTransport(socket) {
+            override val isProxied: Boolean = true
+            override val routeSummary: String = "socks5://127.0.0.1:7890"
+            override fun sendToHost(data: ByteArray, length: Int, targetHost: String, targetPort: Int) {
+                send(data, length, java.net.InetAddress.getLoopbackAddress(), targetPort)
+            }
+        }
+        val live = live(
+            transport = proxiedTransport,
+            ipv6 = true,
+            remoteAddr = java.net.InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0)),
+            remoteHost = epdgDomain
+        )
+        EspTunnel(live) {}.use { tunnel ->
+            val sa = innerSa(61, ealg = "null").copy(serverPortC = 7001, serverPortS = 7000)
+            tunnel.innerSipSa = sa
+            val expectedMss = tunnel.effectiveTcpMss(useInnerIpsec = true)
+            assertEquals(948, expectedMss)
+            tunnel.start()
+
+            var outerSeq = 1
+            var innerSeq = 1
+            val openThread = java.util.concurrent.atomic.AtomicReference<EspTunnel.TcpConn?>()
+            val opener = Thread {
+                openThread.set(tunnel.openTcp(sa.clientPortC, sa.serverPortS, useInnerIpsec = true, timeoutMs = 3000))
+            }.apply { start() }
+
+            val synWire = socket.sent.nextFixture()
+            val syn = unwrapOutboundTcp(live, synWire, sa)
+            assertEquals(0x02, syn.flags)
+            assertEquals(expectedMss, syn.mssOption)
+
+            val synAckSeg = tcp(
+                srcPort = sa.serverPortS,
+                dstPort = sa.clientPortC,
+                seq = 5000L,
+                ack = syn.seq + 1L,
+                flags = 0x12,
+                ipv6 = true
+            )
+            socket.enqueue(outerEsp(live, ipv6(innerEsp(sa, synAckSeg, innerSeq++, spi = sa.clientSpiC, nextHeader = 6), nextHeader = 50), outerSeq++, next = 41))
+            val handshakeAck = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            assertEquals(0x10, handshakeAck.flags)
+            opener.join(3000)
+            val conn = openThread.get() ?: throw AssertionError("TCP handshake did not complete")
+
+            val largeSip = ByteArray(1250) { ('A'.code + (it % 26)).toByte() }
+            conn.sendData(largeSip)
+
+            val wire1 = socket.sent.nextFixture()
+            val wire2 = socket.sent.nextFixture()
+            assertTrue("Expected segment 1 outer UDP <= 1120B, got ${wire1.size + socks5HeaderBytes}", wire1.size + socks5HeaderBytes <= 1120)
+            assertTrue("Expected segment 2 outer UDP <= 1120B, got ${wire2.size + socks5HeaderBytes}", wire2.size + socks5HeaderBytes <= 1120)
+            val seg1 = unwrapOutboundTcp(live, wire1, sa)
+            val seg2 = unwrapOutboundTcp(live, wire2, sa)
+            assertEquals(expectedMss, seg1.payload.size)
+            assertEquals(largeSip.size - expectedMss, seg2.payload.size)
+            assertArrayEquals(largeSip, seg1.payload + seg2.payload)
+
+            // Passive incoming SYN-ACK must also advertise the adaptive MSS option.
+            val incomingSyn = tcp(srcPort = sa.serverPortC, dstPort = sa.clientPortS, seq = 8000L, ack = 0L, flags = 0x02, ipv6 = true)
+            socket.enqueue(outerEsp(live, ipv6(innerEsp(sa, incomingSyn, innerSeq++, spi = sa.clientSpiS, nextHeader = 6), nextHeader = 50), outerSeq++, next = 41))
+            val passiveSynAck = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            assertEquals(0x12, passiveSynAck.flags)
+            assertEquals(expectedMss, passiveSynAck.mssOption)
+        }
+    }
+
+    @Test
+    fun tcpConnTracksPeerAcksAndResetSendsRstAtLastPeerAckAndLocalSeq() {
+        val socket = FixtureSocket()
+        val live = live(socket)
+        EspTunnel(live) {}.use { tunnel ->
+            val sa = innerSa(71, ealg = "null").copy(serverPortC = 7001, serverPortS = 7000)
+            tunnel.innerSipSa = sa
+            tunnel.start()
+
+            var outerSeq = 1
+            var innerSeq = 1
+            fun enqueuePeerTcp(seq: Long, ack: Long, flags: Int) {
+                val seg = tcp(srcPort = sa.serverPortS, dstPort = sa.clientPortC, seq = seq, ack = ack, flags = flags)
+                socket.enqueue(outerEsp(live, ipv4(innerEsp(sa, seg, innerSeq++, spi = sa.clientSpiC, nextHeader = 6), outerSeq, protocol = 50), outerSeq++))
+            }
+
+            val connRef = java.util.concurrent.atomic.AtomicReference<EspTunnel.TcpConn?>()
+            val opener = Thread {
+                connRef.set(tunnel.openTcp(sa.clientPortC, sa.serverPortS, useInnerIpsec = true, timeoutMs = 3000))
+            }.apply { start() }
+
+            val syn = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            enqueuePeerTcp(seq = 2000L, ack = syn.seq + 1L, flags = 0x12)
+            unwrapOutboundTcp(live, socket.sent.nextFixture(), sa) // handshake ACK
+            opener.join(3000)
+            val conn = connRef.get() ?: throw AssertionError("TCP handshake did not complete")
+
+            val baseSeq = syn.seq + 1L
+            assertEquals(baseSeq, conn.lastPeerAck)
+            assertEquals(0L, conn.unackedAgeMs())
+
+            // Send first payload and wait without peer ACK -> unackedAgeMs grows.
+            val part1 = "REGISTER-PART-1".toByteArray()
+            conn.sendData(part1)
+            val seg1 = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            assertEquals(baseSeq, seg1.seq)
+            assertEquals(baseSeq, conn.lastPeerAck)
+            assertTrue(conn.unackedAgeMs(System.nanoTime() + 12_000_000_000L) >= 12_000L)
+
+            // Peer ACKs part1 -> lastPeerAck advances and unackedAgeMs clears.
+            val seqAfterPart1 = baseSeq + part1.size
+            enqueuePeerTcp(seq = 2001L, ack = seqAfterPart1, flags = 0x10)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (conn.lastPeerAck != seqAfterPart1 && System.nanoTime() < deadline) {
+                Thread.sleep(5)
+            }
+            assertEquals(seqAfterPart1, conn.lastPeerAck)
+            assertEquals(0L, conn.unackedAgeMs())
+
+            // Send second payload that is silently dropped (no peer ACK), then reset().
+            val part2 = ByteArray(100) { 'X'.code.toByte() }
+            conn.sendData(part2)
+            unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            assertEquals(seqAfterPart1, conn.lastPeerAck)
+
+            conn.reset()
+            assertFalse(conn.connected)
+            assertTrue(conn.resetOrClosed)
+
+            val rst1 = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            val rst2 = unwrapOutboundTcp(live, socket.sent.nextFixture(), sa)
+            assertEquals(0x04, rst1.flags)
+            assertEquals(seqAfterPart1, rst1.seq)
+            assertEquals(0x04, rst2.flags)
+            assertEquals(seqAfterPart1 + part2.size, rst2.seq)
+            assertTrue(socket.sent.isEmpty())
         }
     }
 }
