@@ -1134,7 +1134,7 @@ class EspTunnel(
             if (icvLen > 0) {
                 val expectedIcv = esp.copyOfRange(bodyLen, esp.size)
                 val computedIcv = IkeCrypto.computeIntegrityIcv(suite.integId, keys.integR, esp.copyOfRange(0, bodyLen))
-                if (!computedIcv.contentEquals(expectedIcv)) throw SecurityException("外层 ESP ICV 校验失败")
+                if (!MessageDigest.isEqual(computedIcv, expectedIcv)) throw SecurityException("外层 ESP ICV 校验失败")
             }
 
             val iv = esp.copyOfRange(8, 24)
