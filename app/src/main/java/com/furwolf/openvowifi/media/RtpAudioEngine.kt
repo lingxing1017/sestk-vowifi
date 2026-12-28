@@ -42,6 +42,8 @@ class RtpAudioEngine(
 
         // G.711 低能量静音帧判定阈值（约 -43 dBFS，用于优先在静音段平滑追帧）
         private const val G711_QUIET_MEAN_ABS_THRESHOLD = 240
+
+        private fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
     }
 
     private val running = AtomicBoolean(false)
@@ -398,7 +400,7 @@ class RtpAudioEngine(
                     nextTickNs = nowNs
                 }
 
-                val poll = activeJitterBuffer.pollForPlayout(System.currentTimeMillis())
+                val poll = activeJitterBuffer.pollForPlayout(monotonicMs())
                 if (poll.isPrimingOrIdle) {
                     if (activeJitterBuffer.hasStartedPlayout()) {
                         // 通话中重预缓冲期间持续喂静音帧，避免 AudioTrack 硬件欠载产生咔哒杂音
@@ -654,7 +656,7 @@ class RtpAudioEngine(
             ssrc = ssrc,
             marker = marker,
             payload = rtp.copyOfRange(offset, end),
-            arrivalMs = System.currentTimeMillis()
+            arrivalMs = monotonicMs()
         )
     }
 
