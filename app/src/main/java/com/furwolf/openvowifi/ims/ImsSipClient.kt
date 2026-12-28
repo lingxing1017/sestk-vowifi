@@ -33,7 +33,11 @@ class ImsSipClient(
     private val onSmsReceived: (Sms3gppCodec.DecodedRpMessage.MtSms) -> Unit,
     private val onRpDeliveryReport: ((rpMr: Int, ok: Boolean, cause: Int) -> Unit)? = null,
     private val callListener: CallEventListener? = null,
-    private val onRegistrationLost: ((String) -> Unit)? = null
+    private val onRegistrationLost: ((String) -> Unit)? = null,
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val tcpResponseTimeoutMs: Long = 7_000L,
+    private val tcpConnectTimeoutMs: Long = 4_000L,
+    private val tcpStaleUnackedMs: Long = 10_000L
 ) : Closeable {
 
     enum class CallState { IDLE, OUTGOING_DIALING, OUTGOING_RINGING, INCOMING_RINGING, ACTIVE }
@@ -153,6 +157,7 @@ class ImsSipClient(
     private val concatRefCounter = AtomicInteger(IkeCrypto.random.nextInt(250) + 1)
 
     @Volatile private var useTcp: Boolean = false
+    private val tcpConnLock = Any()
     @Volatile private var activeTcpConn: EspTunnel.TcpConn? = null
     @Volatile private var targetPort: Int = 5060
     @Volatile private var useInnerIpsec: Boolean = false
@@ -239,7 +244,7 @@ class ImsSipClient(
             }
 
             log("    尝试 TCP SYN -> P-CSCF:5060 (本地端口 $clientPortC)...")
-            val conn = tunnel.openTcp(clientPortC, 5060, useInnerIpsec = false, timeoutMs = 3000)
+            val conn = tunnel.openTcp(clientPortC, 5060, useInnerIpsec = false, timeoutMs = minOf(3_000L, tcpConnectTimeoutMs))
             if (conn != null && conn.connected) {
                 log("    ✅ TCP 5060 握手成功 (SYN-ACK)！外层 ESP 畅通且 P-CSCF 支持 SIP/TCP！")
                 chosenPcscfIdx = idx
@@ -253,7 +258,7 @@ class ImsSipClient(
         tunnel.selectPcscf(chosenPcscfIdx)
         if (tcp5060Conn != null) {
             useTcp = true
-            activeTcpConn = tcp5060Conn
+            synchronized(tcpConnLock) { activeTcpConn = tcp5060Conn }
             log("👉 自动选用传输协议: SIP over TCP (5060)")
         } else {
             useTcp = false
@@ -382,12 +387,12 @@ class ImsSipClient(
 
                                     // 若当前是 TCP 模式，切换到内层 IPsec 保护的 TCP 连接
                                     if (useTcp) {
-                                        val timeoutMs = remainingWaitMs(deadlineMs, 4_000L)
+                                        val timeoutMs = remainingWaitMs(deadlineMs, tcpConnectTimeoutMs)
                                         if (timeoutMs == 0L) return null
                                         log("    -> 建立内层 IPsec 保护的 TCP 连接 ($clientPortC -> ${sa.serverPortS})...")
                                         val protConn = tunnel.openTcp(clientPortC, sa.serverPortS, useInnerIpsec = true, timeoutMs = timeoutMs)
                                         if (protConn != null && protConn.connected) {
-                                            activeTcpConn = protConn
+                                            synchronized(tcpConnLock) { activeTcpConn = protConn }
                                             log("    ✅ 内层 IPsec 保护的 TCP 连接建立成功!")
                                         } else {
                                             log("    ⚠️ 内层 IPsec TCP 建链未响应，自动切为内层 IPsec UDP ($clientPortC -> ${sa.serverPortS})")
@@ -535,7 +540,7 @@ class ImsSipClient(
         }
 
         val lease = synchronized(registrationLock) {
-            val now = SystemClock.elapsedRealtime()
+            val now = clockMs()
             if (closed.get() || registrationLease !== previous || (previous != null && now >= previous.expiresAtMs)) return null
             if (previous == null || assocAll.isNotEmpty()) {
                 associatedUris = assocAll
@@ -587,13 +592,24 @@ class ImsSipClient(
                 try {
                     Thread.sleep(45_000L)
                     if (closed.get() || !isRegistered || !useTcp) break
-                    val conn = activeTcpConn
-                    if (conn != null && conn.connected) {
-                        // RFC 5626 TCP SIP CRLF keepalive
-                        conn.sendData("\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    val conn = synchronized(tcpConnLock) { activeTcpConn }
+                    if (conn != null && isTcpConnHealthy(conn, targetPort, useInnerIpsec)) {
+                        try {
+                            // RFC 5626 TCP SIP CRLF keepalive
+                            conn.sendData("\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                        } catch (_: Throwable) {
+                            log("⚠️ [TCP 保活] 保活发送异常，重置并重连...")
+                            resetActiveTcp(conn)
+                            ensureActiveTcp(targetPort, useInnerIpsec, timeoutMs = tcpConnectTimeoutMs)
+                        }
                     } else {
-                        log("🔄 [TCP 保活] 检测到空闲 TCP 已断开，自动重连...")
-                        activeTcpConn = tunnel.openTcp(clientPortC, targetPort, useInnerIpsec, timeoutMs = 4000)
+                        if (conn != null && conn.connected) {
+                            log("⚠️ [TCP 保活] 检测到连接存在长期未确认数据，主动重置并重连...")
+                            resetActiveTcp(conn)
+                        } else {
+                            log("🔄 [TCP 保活] 检测到空闲 TCP 已断开，自动重连...")
+                        }
+                        ensureActiveTcp(targetPort, useInnerIpsec, timeoutMs = tcpConnectTimeoutMs)
                     }
                 } catch (_: InterruptedException) {
                     break
@@ -609,7 +625,7 @@ class ImsSipClient(
             var lease = initialLease
             var nextAttemptMs = lease.firstRefreshAtMs
             while (!closed.get() && isRegistered) {
-                val now = SystemClock.elapsedRealtime()
+                val now = clockMs()
                 if (now >= lease.expiresAtMs) {
                     expireRegistration(lease, "IMS 注册已到期，重注册未成功")
                     break
@@ -642,7 +658,7 @@ class ImsSipClient(
                 } catch (e: Exception) {
                     log("⚠️ [IMS 保活] 重注册异常 (${e.javaClass.simpleName})")
                 }
-                val failedAt = SystemClock.elapsedRealtime()
+                val failedAt = clockMs()
                 nextAttemptMs = lease.nextRetryAtMs(failedAt)
                 if (nextAttemptMs < lease.expiresAtMs) {
                     log("⚠️ [IMS 保活] 重注册未成功，${nextAttemptMs - failedAt}ms 后重试；旧注册仍有效")
@@ -651,8 +667,10 @@ class ImsSipClient(
         }, "ImsSip-ReReg").apply { isDaemon = true; start() }
     }
 
-    private fun remainingWaitMs(deadlineMs: Long, limitMs: Long = Long.MAX_VALUE): Long =
-        minOf(limitMs, (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+    private fun remainingWaitMs(deadlineMs: Long, limitMs: Long = Long.MAX_VALUE): Long {
+        if (deadlineMs == Long.MAX_VALUE) return limitMs
+        return minOf(limitMs, (deadlineMs - clockMs()).coerceAtLeast(0L))
+    }
 
     /**
      * TCP SIP 流按 \r\n\r\n + Content-Length 精确拆帧
@@ -811,7 +829,7 @@ class ImsSipClient(
                         replyToIncomingInvite(dlg, 603, "Decline")
                     }
                     dlg.outgoing != null && !dlg.outgoing.progress.hasFinal -> {
-                        recentOutgoingInvites.remember(dlg.inviteKey, dlg, SystemClock.elapsedRealtime())
+                        recentOutgoingInvites.remember(dlg.inviteKey, dlg, clockMs())
                         if (dlg.outgoing.progress.requestCancel()) {
                             sendCancel(dlg, dlg.outgoing)
                         } else {
@@ -841,7 +859,7 @@ class ImsSipClient(
     }
 
     private fun rememberEndedInvite(dlg: CallDialog) {
-        val now = SystemClock.elapsedRealtime()
+        val now = clockMs()
         dlg.outgoing?.let { recentOutgoingInvites.remember(dlg.inviteKey, dlg, now) }
         dlg.incoming?.let { recentIncomingInvites.remember(dlg.inviteKey, it, now) }
     }
@@ -893,7 +911,7 @@ class ImsSipClient(
         }
 
         val key = msg.inviteKey() ?: return@synchronized false
-        val now = SystemClock.elapsedRealtime()
+        val now = clockMs()
         val dlg = current?.takeIf { it.outgoing != null && it.inviteKey == key }
             ?: recentOutgoingInvites[key, now] ?: return@synchronized false
         val invite = checkNotNull(dlg.outgoing)
@@ -1009,7 +1027,7 @@ class ImsSipClient(
             }
             val current = activeDialog
             val cached = current?.takeIf { it.inviteKey == key }?.incoming
-                ?: recentIncomingInvites[key, SystemClock.elapsedRealtime()]
+                ?: recentIncomingInvites[key, clockMs()]
             if (cached != null) {
                 cached.replyPath = path
                 sendReplyBytes(cached.lastResponse, path)
@@ -1078,7 +1096,7 @@ class ImsSipClient(
         val path = invite.replyPath
         val response = buildInviteResponse(invite.request, code, reason, dlg.localTag, sdp, extraHeaders, path.tcp != null)
         invite.lastResponse = response
-        val now = SystemClock.elapsedRealtime()
+        val now = clockMs()
         if (code >= 200) recentIncomingInvites.remember(dlg.inviteKey, invite, now)
         if (code == 200 && !closed.get()) {
             val window = SipInviteAckWindow(dlg.inviteKey, dlg.remoteTag, dlg.localTag, now)
@@ -1093,7 +1111,7 @@ class ImsSipClient(
         invite.ackTask = sipTimers.schedule({
             synchronized(callLock) {
                 if (closed.get() || invite.ackWindow !== window) return@synchronized
-                when (window.onTimer(SystemClock.elapsedRealtime())) {
+                when (window.onTimer(clockMs())) {
                     SipInviteAckWindow.Event.WAIT -> scheduleInviteAck(dlg, invite, window)
                     SipInviteAckWindow.Event.RETRANSMIT -> {
                         log("↻ 未收到来电 ACK，重传 200 OK (CSeq=${dlg.inviteCseq})")
@@ -1132,7 +1150,7 @@ class ImsSipClient(
                 "ACK" -> {
                     val key = msg.inviteKey()?.takeIf { msg.cseqMethod() == "ACK" } ?: return
                     val invite = dlg?.takeIf { it.inviteKey == key }?.incoming
-                        ?: recentIncomingInvites[key, SystemClock.elapsedRealtime()] ?: return
+                        ?: recentIncomingInvites[key, clockMs()] ?: return
                     val window = invite.ackWindow ?: return
                     if (window.acknowledge(key, headerTag(msg.header("From")), headerTag(msg.header("To")))) {
                         log("    ✅ 收到来电 ACK (CSeq=${key.cseq})")
@@ -1156,7 +1174,7 @@ class ImsSipClient(
                     val key = msg.inviteKey()?.takeIf { msg.cseqMethod() == "CANCEL" }
                     val invite = key?.let {
                         dlg?.takeIf { current -> current.inviteKey == it }?.incoming
-                            ?: recentIncomingInvites[it, SystemClock.elapsedRealtime()]
+                            ?: recentIncomingInvites[it, clockMs()]
                     }
                     if (invite == null || headerTag(invite.request.header("From")) != headerTag(msg.header("From"))) {
                         sendSipResponse(msg, 481, "Call/Transaction Does Not Exist", path)
@@ -1344,15 +1362,22 @@ class ImsSipClient(
         val innerIpsec = invite?.viaInnerIpsec ?: useInnerIpsec
         try {
             if (tcp) {
-                val conn = activeTcpConn?.takeIf { it.connected && it.remotePort == port && it.useInnerIpsec == innerIpsec }
-                    ?: tunnel.openTcp(clientPortC, port, innerIpsec, timeoutMs = 4000)?.also {
-                        if (port == targetPort && innerIpsec == useInnerIpsec) activeTcpConn = it
-                    }
+                val conn = ensureActiveTcp(
+                    port = port,
+                    innerIpsec = innerIpsec,
+                    timeoutMs = tcpConnectTimeoutMs,
+                    staleLogPrefix = "↻ [通话信令]"
+                )
                 if (conn == null || !conn.connected) {
                     log("⚠️ 未建立 SIP/TCP 连接")
                     return false
                 }
-                conn.sendData(bytes)
+                try {
+                    conn.sendData(bytes)
+                } catch (e: Exception) {
+                    resetActiveTcp(conn)
+                    throw e
+                }
             } else {
                 tunnel.sendUdp(clientPortC, port, bytes, innerIpsec)
             }
@@ -1582,27 +1607,93 @@ class ImsSipClient(
         }
     }
 
+    private fun isTcpConnHealthy(conn: EspTunnel.TcpConn, port: Int, innerIpsec: Boolean): Boolean =
+        conn.connected &&
+            conn.remotePort == port &&
+            conn.useInnerIpsec == innerIpsec &&
+            conn.unackedAgeMs() < tcpStaleUnackedMs
+
+    private fun ensureActiveTcp(
+        port: Int,
+        innerIpsec: Boolean,
+        timeoutMs: Long,
+        staleLogPrefix: String? = null
+    ): EspTunnel.TcpConn? = synchronized(tcpConnLock) {
+        if (closed.get() || timeoutMs <= 0L) return null
+        val existing = activeTcpConn
+        if (existing != null) {
+            if (isTcpConnHealthy(existing, port, innerIpsec)) {
+                return existing
+            }
+            if (existing.connected && existing.remotePort == port && existing.useInnerIpsec == innerIpsec) {
+                staleLogPrefix?.let { log("$it 检测到 SIP/TCP 存在长期未确认数据，主动重置并重建连接...") }
+                releaseActiveTcpLocked(existing, reset = true)
+            } else if (port == targetPort && innerIpsec == useInnerIpsec) {
+                releaseActiveTcpLocked(existing, reset = false)
+            }
+        }
+        val opened = tunnel.openTcp(clientPortC, port, innerIpsec, timeoutMs = timeoutMs)
+        if (opened != null && opened.connected) {
+            if (port == targetPort && innerIpsec == useInnerIpsec) {
+                activeTcpConn = opened
+            }
+            return opened
+        }
+        if (port == targetPort && innerIpsec == useInnerIpsec) {
+            activeTcpConn = null
+        }
+        return null
+    }
+
     private fun sendSipAndWait(cseq: Int, sipBytes: ByteArray, deadlineMs: Long = Long.MAX_VALUE): SipMessage? {
         if (closed.get() || remainingWaitMs(deadlineMs) == 0L) return null
         val waiter = PendingWaiter()
         pendingResponses[cseq] = waiter
         try {
             if (useTcp) {
-                var conn = activeTcpConn
-                if (conn == null || !conn.connected) {
-                    val connectMs = remainingWaitMs(deadlineMs, 4_000L)
+                for (attempt in 1..2) {
+                    if (closed.get() || remainingWaitMs(deadlineMs) == 0L) return null
+                    waiter.response?.let { return it }
+
+                    val connectMs = remainingWaitMs(deadlineMs, tcpConnectTimeoutMs)
                     if (connectMs == 0L) return null
-                    conn = tunnel.openTcp(clientPortC, targetPort, useInnerIpsec, timeoutMs = connectMs)
-                    activeTcpConn = conn
-                }
-                if (conn == null || !conn.connected) {
-                    log("    ❌ SIP/TCP 连接未建立 (dstPort=$targetPort)")
+                    val conn = ensureActiveTcp(
+                        port = targetPort,
+                        innerIpsec = useInnerIpsec,
+                        timeoutMs = connectMs,
+                        staleLogPrefix = "    ↻"
+                    )
+                    if (conn == null || !conn.connected) {
+                        log("    ❌ SIP/TCP 连接未建立 (dstPort=$targetPort)")
+                        return null
+                    }
+                    if (closed.get() || remainingWaitMs(deadlineMs) == 0L) return null
+
+                    val sent = try {
+                        conn.sendData(sipBytes)
+                        true
+                    } catch (e: Exception) {
+                        log("    ⚠️ SIP/TCP (CSeq=$cseq) 发送异常 (${e.javaClass.simpleName})")
+                        resetActiveTcp(conn)
+                        false
+                    }
+
+                    if (sent) {
+                        val waitMs = remainingWaitMs(deadlineMs, tcpResponseTimeoutMs)
+                        if (waitMs > 0L && waiter.latch.await(waitMs, TimeUnit.MILLISECONDS)) {
+                            return waiter.response
+                        }
+                        waiter.response?.let { return it }
+                    }
+
+                    if (closed.get()) return null
+                    resetActiveTcp(conn)
+                    if (attempt == 1 && remainingWaitMs(deadlineMs) > 0L) {
+                        val reason = if (sent) "超时" else "发送异常"
+                        log("    ↻ SIP/TCP (CSeq=$cseq) $reason，重建连接并重试...")
+                        continue
+                    }
                     return null
-                }
-                if (closed.get() || remainingWaitMs(deadlineMs) == 0L) return null
-                conn.sendData(sipBytes)
-                if (waiter.latch.await(remainingWaitMs(deadlineMs, 7_000L), TimeUnit.MILLISECONDS)) {
-                    return waiter.response
                 }
                 return null
             }
@@ -1622,12 +1713,28 @@ class ImsSipClient(
         }
     }
 
-    private fun closeActiveTcp() {
-        val c = activeTcpConn
-        activeTcpConn = null
-        if (c != null) {
-            tcpRxBuffers.remove(c)
-            try { c.close() } catch (_: Throwable) {}
+    internal fun hasActiveTcpConn(): Boolean = synchronized(tcpConnLock) {
+        activeTcpConn?.connected == true
+    }
+
+    private fun closeActiveTcp(target: EspTunnel.TcpConn? = null) = synchronized(tcpConnLock) {
+        releaseActiveTcpLocked(target, reset = false)
+    }
+
+    private fun resetActiveTcp(target: EspTunnel.TcpConn? = null) = synchronized(tcpConnLock) {
+        releaseActiveTcpLocked(target, reset = true)
+    }
+
+    private fun releaseActiveTcpLocked(target: EspTunnel.TcpConn?, reset: Boolean) {
+        val conn = when {
+            target == null -> activeTcpConn.also { activeTcpConn = null }
+            activeTcpConn === target -> target.also { activeTcpConn = null }
+            else -> target
+        } ?: return
+        tcpRxBuffers.remove(conn)
+        try {
+            if (reset) conn.reset() else conn.close()
+        } catch (_: Throwable) {
         }
     }
 
@@ -1850,8 +1957,9 @@ class ImsSipClient(
                 try {
                     val cseq = cseqCounter.incrementAndGet()
                     val req = buildRegisterRequest(cseq, unregisterAuth, 0)
-                    if (useTcp && activeTcpConn?.connected == true) {
-                        activeTcpConn?.sendData(req)
+                    val activeConn = synchronized(tcpConnLock) { activeTcpConn }
+                    if (useTcp && activeConn?.connected == true) {
+                        activeConn.sendData(req)
                     } else {
                         tunnel.sendUdp(clientPortC, targetPort, req, useInnerIpsec)
                     }
