@@ -101,18 +101,9 @@ import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
-private val fmtToday = SimpleDateFormat("HH:mm", Locale.getDefault())
-private val fmtOther = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-private val fmtDay = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
-
-private fun formatSmsTime(tsMs: Long): String {
-    val d = Date(tsMs)
-    return if (fmtDay.format(d) == fmtDay.format(Date())) fmtToday.format(d) else fmtOther.format(d)
-}
+private fun formatSmsTime(tsMs: Long): String = RelativeTimeFormatter.format(tsMs)
 
 internal object SmsPeerMatcher {
     fun normalizeKey(raw: String): String =

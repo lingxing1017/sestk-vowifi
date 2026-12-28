@@ -88,19 +88,11 @@ import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-private val callFmtToday = SimpleDateFormat("今天 HH:mm", Locale.getDefault())
-private val callFmtOther = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-private val callFmtDay = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
-
-private fun formatCallTime(tsMs: Long): String {
-    val d = Date(tsMs)
-    return if (callFmtDay.format(d) == callFmtDay.format(Date())) callFmtToday.format(d) else callFmtOther.format(d)
-}
+private fun formatCallTime(tsMs: Long): String =
+    RelativeTimeFormatter.format(tsMs, todayPrefix = "今天 ")
 
 private fun formatDuration(sec: Int): String {
     val m = sec / 60
