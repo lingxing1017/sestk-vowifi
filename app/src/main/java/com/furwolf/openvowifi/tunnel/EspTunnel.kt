@@ -307,7 +307,8 @@ class EspTunnel(
                     flags = 0x12, // SYN + ACK
                     payload = ByteArray(0),
                     withMssOption = true,
-                    dstIp = remoteIp
+                    dstIp = remoteIp,
+                    mssOption = effectiveTcpMss(useInnerIpsec)
                 )
                 localSeq = (initialLocalSeq + 1) and 0xFFFFFFFFL
                 sendTransportPacket(
@@ -324,7 +325,7 @@ class EspTunnel(
         fun sendData(data: ByteArray) {
             synchronized(sendLock) {
                 var offset = 0
-                val mss = 1180
+                val mss = effectiveTcpMss(useInnerIpsec)
                 while (offset < data.size) {
                     val chunkLen = minOf(mss, data.size - offset)
                     val chunk = data.copyOfRange(offset, offset + chunkLen)
@@ -440,7 +441,8 @@ class EspTunnel(
                     flags = 0x02, // SYN
                     payload = ByteArray(0),
                     withMssOption = true,
-                    dstIp = conn.remoteIp
+                    dstIp = conn.remoteIp,
+                    mssOption = effectiveTcpMss(useInnerIpsec)
                 )
                 sendTransportPacket(
                     nextHeader = 6,
@@ -1167,6 +1169,29 @@ class EspTunnel(
         return udp
     }
 
+    internal fun effectiveTcpMss(useInnerIpsec: Boolean): Int {
+        val socks5Overhead = if (!live.transport.isProxied) {
+            0
+        } else {
+            val host = live.remoteHost
+            if (host != null) {
+                7 + host.toByteArray(Charsets.US_ASCII).size
+            } else if (live.remoteAddr is Inet6Address) {
+                22
+            } else {
+                10
+            }
+        }
+        return computeTcpMss(
+            isIpv6 = isIpv6,
+            useInnerIpsec = useInnerIpsec,
+            innerEalg = innerSipSa?.ealg,
+            outerSuite = live.childKeys.suite,
+            isProxied = live.transport.isProxied,
+            socks5HeaderBytes = socks5Overhead
+        )
+    }
+
     private fun buildTcpSegment(
         srcPort: Int,
         dstPort: Int,
@@ -1175,7 +1200,8 @@ class EspTunnel(
         flags: Int,
         payload: ByteArray,
         withMssOption: Boolean,
-        dstIp: InetAddress = pcscfIp
+        dstIp: InetAddress = pcscfIp,
+        mssOption: Int = MAX_TCP_MSS
     ): ByteArray {
         val hdrLen = if (withMssOption) 24 else 20
         val seg = ByteArray(hdrLen + payload.size)
@@ -1187,10 +1213,9 @@ class EspTunnel(
         seg[13] = flags.toByte()
         writeUInt16(seg, 14, 32768) // Window
         if (withMssOption) {
-            // MSS = 1220 bytes，确保 P-CSCF 返回的大 SIP 响应不会分片
             seg[20] = 0x02
             seg[21] = 0x04
-            writeUInt16(seg, 22, 1220)
+            writeUInt16(seg, 22, mssOption)
         }
         if (payload.isNotEmpty()) {
             System.arraycopy(payload, 0, seg, hdrLen, payload.size)
@@ -1284,13 +1309,48 @@ class EspTunnel(
         }
     }
 
-    private companion object {
-        const val MAX_TCP_OOO_SEGMENTS = 32
-        const val MAX_TCP_OOO_BYTES = 64 * 1024
-        val FATAL_SOCKET_MESSAGES = listOf(
+    companion object {
+        private const val DIRECT_OUTER_UDP_BUDGET = 1200
+        private const val PROXIED_OUTER_UDP_BUDGET = 1120
+        private const val MIN_TCP_MSS = 536
+        private const val MAX_TCP_MSS = 1180
+        private const val MAX_TCP_OOO_SEGMENTS = 32
+        private const val MAX_TCP_OOO_BYTES = 64 * 1024
+        private val FATAL_SOCKET_MESSAGES = listOf(
             "ECONNABORTED", "connection aborted", "connection abort",
             "socket closed", "socket is closed", "EBADF", "ENOTSOCK", "bad file descriptor"
         )
+
+        internal fun computeTcpMss(
+            isIpv6: Boolean,
+            useInnerIpsec: Boolean,
+            innerEalg: String?,
+            outerSuite: IkeCrypto.NegotiatedChildSuite,
+            isProxied: Boolean,
+            socks5HeaderBytes: Int
+        ): Int {
+            val outerBudget = if (isProxied) PROXIED_OUTER_UDP_BUDGET else DIRECT_OUTER_UDP_BUDGET
+            val tcpHeaderBytes = 20
+            val innerIpBytes = if (isIpv6) 40 else 20
+            val innerEspBytes = if (!useInnerIpsec) {
+                0
+            } else {
+                when (innerEalg?.lowercase()) {
+                    "null" -> 8 + 0 + 5 + 12            // SPI+Seq + max pad/trailer(align 4) + 12B ICV
+                    "des-ede3-cbc" -> 8 + 8 + 9 + 12    // SPI+Seq + 8B IV + max pad/trailer(align 8) + 12B ICV
+                    else -> 8 + 16 + 17 + 12            // aes-cbc or conservative worst-case
+                }
+            }
+            val outerEspBytes = if (outerSuite.isAead) {
+                8 + 8 + 5 + 16                          // SPI+Seq + 8B IV + max pad/trailer(align 4) + 16B tag
+            } else {
+                val icvLen = if (outerSuite.integId == 0) 0 else IkeCrypto.integIcvLength(outerSuite.integId)
+                8 + 16 + 17 + icvLen                    // SPI+Seq + 16B IV + max pad/trailer(align 16) + ICV
+            }
+            val overhead = tcpHeaderBytes + innerIpBytes + innerEspBytes + outerEspBytes + socks5HeaderBytes.coerceAtLeast(0)
+            val rawMss = (outerBudget - overhead).coerceIn(MIN_TCP_MSS, MAX_TCP_MSS)
+            return rawMss and 0xFFFC
+        }
     }
 
     private fun readUInt16(d: ByteArray, o: Int): Int =
