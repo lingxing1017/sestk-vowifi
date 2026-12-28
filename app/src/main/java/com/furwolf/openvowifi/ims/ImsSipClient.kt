@@ -908,6 +908,14 @@ class ImsSipClient(
     }
 
     fun hangupOrRejectCall(expectedCallId: String? = null, requireRinging: Boolean = expectedCallId != null) {
+        hangupOrRejectCallInternal(expectedCallId, requireRinging, bestEffortOnClose = false)
+    }
+
+    private fun hangupOrRejectCallInternal(
+        expectedCallId: String?,
+        requireRinging: Boolean,
+        bestEffortOnClose: Boolean
+    ) {
         synchronized(callLock) {
             val dlg = activeDialog ?: return
             if (expectedCallId != null && dlg.callId != expectedCallId) return
@@ -921,7 +929,7 @@ class ImsSipClient(
                     dlg.outgoing != null && !dlg.outgoing.progress.hasFinal -> {
                         recentOutgoingInvites.remember(dlg.inviteKey, dlg, clockMs())
                         if (dlg.outgoing.progress.requestCancel()) {
-                            sendCancel(dlg, dlg.outgoing)
+                            sendCancel(dlg, dlg.outgoing, bestEffortOnly = bestEffortOnClose)
                         } else {
                             log("📞 [取消呼出] 等待首个 INVITE 临时响应后再发送 CANCEL")
                         }
@@ -937,7 +945,7 @@ class ImsSipClient(
                                 log("📞 [挂断] 等待来电 ACK 后发送 BYE")
                             }
                         } else {
-                            sendBye(dlg)
+                            sendBye(dlg, bestEffortOnly = bestEffortOnClose)
                         }
                         rememberEndedInvite(dlg)
                     }
@@ -963,14 +971,18 @@ class ImsSipClient(
         callListener?.onCallEnded(reason)
     }
 
-    private fun sendCancel(dlg: CallDialog, invite: OutgoingInvite) {
+    private fun sendCancel(dlg: CallDialog, invite: OutgoingInvite, bestEffortOnly: Boolean = false) {
         log("📞 [取消呼出] 发送 CANCEL (CSeq=${dlg.inviteCseq})")
-        sendCallRequest(buildCancelRequest(dlg, invite), invite)
+        sendCallRequest(buildCancelRequest(dlg, invite), invite, bestEffortOnly = bestEffortOnly)
     }
 
-    private fun sendBye(dlg: CallDialog, invite: OutgoingInvite? = null): Boolean {
+    private fun sendBye(dlg: CallDialog, invite: OutgoingInvite? = null, bestEffortOnly: Boolean = false): Boolean {
         log("📞 发送 BYE")
-        return sendCallRequest(buildInDialogRequest(dlg, "BYE", cseqCounter.incrementAndGet(), invite = invite), invite)
+        return sendCallRequest(
+            buildInDialogRequest(dlg, "BYE", cseqCounter.incrementAndGet(), invite = invite),
+            invite,
+            bestEffortOnly = bestEffortOnly
+        )
     }
 
     fun sendDtmf(digit: Char) {
@@ -1446,18 +1458,28 @@ class ImsSipClient(
         }
     }
 
-    private fun sendCallRequest(bytes: ByteArray, invite: OutgoingInvite? = null): Boolean {
+    private fun sendCallRequest(
+        bytes: ByteArray,
+        invite: OutgoingInvite? = null,
+        bestEffortOnly: Boolean = false
+    ): Boolean {
         val tcp = invite?.useTcp ?: useTcp
         val port = invite?.targetPort ?: targetPort
         val innerIpsec = invite?.viaInnerIpsec ?: useInnerIpsec
         try {
             if (tcp) {
-                val conn = ensureActiveTcp(
-                    port = port,
-                    innerIpsec = innerIpsec,
-                    timeoutMs = tcpConnectTimeoutMs,
-                    staleLogPrefix = "↻ [通话信令]"
-                )
+                val conn = if (bestEffortOnly) {
+                    synchronized(tcpConnLock) { activeTcpConn }?.takeIf {
+                        it.connected && it.remotePort == port && it.useInnerIpsec == innerIpsec
+                    }
+                } else {
+                    ensureActiveTcp(
+                        port = port,
+                        innerIpsec = innerIpsec,
+                        timeoutMs = tcpConnectTimeoutMs,
+                        staleLogPrefix = "↻ [通话信令]"
+                    )
+                }
                 if (conn == null || !conn.connected) {
                     log("⚠️ 未建立 SIP/TCP 连接")
                     return false
@@ -2039,7 +2061,11 @@ class ImsSipClient(
         try {
             synchronized(callLock) {
                 try {
-                    hangupOrRejectCall()
+                    hangupOrRejectCallInternal(
+                        expectedCallId = null,
+                        requireRinging = false,
+                        bestEffortOnClose = true
+                    )
                 } finally {
                     recentIncomingInvites.clear()
                     recentOutgoingInvites.clear()
