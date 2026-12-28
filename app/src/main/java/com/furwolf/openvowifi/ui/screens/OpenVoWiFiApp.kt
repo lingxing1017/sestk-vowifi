@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -273,9 +274,11 @@ fun OpenVoWiFiApp(
     // 保留最近一次面板模式与联系人，确保向下滑出动画期间不闪空
     var lastSheetCompose by remember { mutableStateOf(state.smsComposeOpen) }
     var lastChatPeer by remember { mutableStateOf(state.activeChatPeer) }
-    if (smsSheetVisible) {
-        lastSheetCompose = state.smsComposeOpen
-        if (state.activeChatPeer != null) lastChatPeer = state.activeChatPeer
+    SideEffect {
+        if (smsSheetVisible) {
+            lastSheetCompose = state.smsComposeOpen
+            if (state.activeChatPeer != null) lastChatPeer = state.activeChatPeer
+        }
     }
 
     val hasFullSheet = smsSheetVisible || state.logSheetOpen
