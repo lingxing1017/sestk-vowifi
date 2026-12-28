@@ -854,7 +854,7 @@ class VoWiFiForegroundService : Service() {
             ImsSipClient.CallState.OUTGOING_RINGING -> startRingbackTone()
             ImsSipClient.CallState.ACTIVE -> dismissIncomingCall()
             null, ImsSipClient.CallState.IDLE -> dismissIncomingCall()
-            else -> Unit
+            else -> stopAllTones()
         }
         for (l in listeners) l.onCallStateChanged(info)
     }
@@ -874,22 +874,26 @@ class VoWiFiForegroundService : Service() {
     }
 
     private fun startRingbackTone() {
-        stopRingbackTone()
+        if (activeRingbackTone != null) return
+        try { activeRingtone?.stop() } catch (_: Throwable) {}
+        activeRingtone = null
+        var tg: ToneGenerator? = null
         try {
-            val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 50)
+            tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 50)
             tg.startTone(ToneGenerator.TONE_SUP_RINGTONE)
             activeRingbackTone = tg
         } catch (_: Throwable) {
+            runCatching { tg?.release() }
         }
     }
 
     private fun stopRingbackTone() {
-        try {
-            activeRingbackTone?.stopTone()
-            activeRingbackTone?.release()
-        } catch (_: Throwable) {
-        }
+        val tg = activeRingbackTone
         activeRingbackTone = null
+        if (tg != null) {
+            runCatching { tg.stopTone() }
+            runCatching { tg.release() }
+        }
     }
 
     private fun stopAllTones() {
