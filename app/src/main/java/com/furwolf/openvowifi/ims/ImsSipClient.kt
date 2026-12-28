@@ -16,6 +16,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -201,6 +202,9 @@ class ImsSipClient(
     private val sipTimers = ScheduledThreadPoolExecutor(2) { task ->
         Thread(task, "ImsSip-Timer").apply { isDaemon = true }
     }.apply { removeOnCancelPolicy = true }
+    private val callSignalingIo = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "ImsSip-CallTx").apply { isDaemon = true }
+    }
     @Volatile private var activeDialog: CallDialog? = null
 
     fun getActiveCallInfo(): ActiveCallInfo? = activeDialog?.toInfo()
@@ -971,17 +975,33 @@ class ImsSipClient(
         callListener?.onCallEnded(reason)
     }
 
-    private fun sendCancel(dlg: CallDialog, invite: OutgoingInvite, bestEffortOnly: Boolean = false) {
+    private fun sendCancel(
+        dlg: CallDialog,
+        invite: OutgoingInvite,
+        bestEffortOnly: Boolean = false,
+        deferReconnect: Boolean = false
+    ) {
         log("📞 [取消呼出] 发送 CANCEL (CSeq=${dlg.inviteCseq})")
-        sendCallRequest(buildCancelRequest(dlg, invite), invite, bestEffortOnly = bestEffortOnly)
+        sendCallRequest(
+            buildCancelRequest(dlg, invite),
+            invite,
+            bestEffortOnly = bestEffortOnly,
+            deferReconnect = deferReconnect
+        )
     }
 
-    private fun sendBye(dlg: CallDialog, invite: OutgoingInvite? = null, bestEffortOnly: Boolean = false): Boolean {
+    private fun sendBye(
+        dlg: CallDialog,
+        invite: OutgoingInvite? = null,
+        bestEffortOnly: Boolean = false,
+        deferReconnect: Boolean = false
+    ): Boolean {
         log("📞 发送 BYE")
         return sendCallRequest(
             buildInDialogRequest(dlg, "BYE", cseqCounter.incrementAndGet(), invite = invite),
             invite,
-            bestEffortOnly = bestEffortOnly
+            bestEffortOnly = bestEffortOnly,
+            deferReconnect = deferReconnect
         )
     }
 
@@ -1041,12 +1061,16 @@ class ImsSipClient(
                     val prackCseq = cseqCounter.incrementAndGet()
                     val rack = "$rseq ${dlg.inviteCseq} INVITE"
                     log("    -> 收到 100rel (RSeq=$rseq)，发送 PRACK (CSeq=$prackCseq)")
-                    sendCallRequest(buildInDialogRequest(routed, "PRACK", prackCseq, listOf("RAck: $rack")))
+                    sendCallRequest(
+                        buildInDialogRequest(routed, "PRACK", prackCseq, listOf("RAck: $rack"), invite = invite),
+                        invite,
+                        deferReconnect = true
+                    )
                 }
             }
             if (action == OutgoingSipInvite.Provisional.SEND_CANCEL) {
                 recentOutgoingInvites.remember(key, dlg, now)
-                sendCancel(dlg, invite)
+                sendCancel(dlg, invite, deferReconnect = true)
             } else if (activeDialog === dlg && code in 180..189) {
                 if (sdpText != null) startRtpFromRemoteSdp(dlg, sdpText, isEarlyMedia = true)
                 if ((code == 180 || code == 183) && dlg.state == CallState.OUTGOING_DIALING) {
@@ -1064,7 +1088,7 @@ class ImsSipClient(
         }
         if (code >= 300) {
             // 非 2xx ACK 属于原 INVITE 事务，沿用原 Request-URI、Via branch 和 Route。
-            sendCallRequest(buildAckRequest(routed, invite, sameBranchAsInvite = true), invite)
+            sendCallRequest(buildAckRequest(routed, invite, sameBranchAsInvite = true), invite, deferReconnect = true)
             if (action == OutgoingSipInvite.Final.ACK_AND_END) {
                 endCall(dlg, "呼叫未接通: ${msg.statusSummary()}")
             }
@@ -1072,7 +1096,7 @@ class ImsSipClient(
             val ack = invite.successfulAcks.getOrPut(remoteTag) {
                 buildAckRequest(routed, invite, sameBranchAsInvite = false)
             }
-            val ackSent = sendCallRequest(ack, invite)
+            val ackSent = sendCallRequest(ack, invite, deferReconnect = true)
             when (action) {
                 OutgoingSipInvite.Final.CONNECT -> {
                     log("✅ 对方已接听 ($code)，发送 ACK")
@@ -1086,7 +1110,7 @@ class ImsSipClient(
                 }
                 OutgoingSipInvite.Final.ACK_AND_BYE -> {
                     // CANCEL 与 2xx 交叉：必须 ACK，再结束不再需要的对话；不重开 UI 或 RTP。
-                    if (ackSent && remoteTag !in invite.sentByes && sendBye(routed, invite)) {
+                    if (ackSent && remoteTag !in invite.sentByes && sendBye(routed, invite, deferReconnect = true)) {
                         invite.sentByes.add(remoteTag)
                     }
                 }
@@ -1256,7 +1280,7 @@ class ImsSipClient(
                     val window = invite.ackWindow ?: return
                     if (window.acknowledge(key, headerTag(msg.header("From")), headerTag(msg.header("To")))) {
                         log("    ✅ 收到来电 ACK (CSeq=${key.cseq})")
-                        stopInviteAck(invite)?.let { sendBye(it) }
+                        stopInviteAck(invite)?.let { sendBye(it, deferReconnect = true) }
                     }
                 }
                 "PRACK" -> {
@@ -1461,7 +1485,8 @@ class ImsSipClient(
     private fun sendCallRequest(
         bytes: ByteArray,
         invite: OutgoingInvite? = null,
-        bestEffortOnly: Boolean = false
+        bestEffortOnly: Boolean = false,
+        deferReconnect: Boolean = false
     ): Boolean {
         val tcp = invite?.useTcp ?: useTcp
         val port = invite?.targetPort ?: targetPort
@@ -1471,6 +1496,31 @@ class ImsSipClient(
                 val conn = if (bestEffortOnly) {
                     synchronized(tcpConnLock) { activeTcpConn }?.takeIf {
                         it.connected && it.remotePort == port && it.useInnerIpsec == innerIpsec
+                    }
+                } else if (deferReconnect) {
+                    val healthy = synchronized(tcpConnLock) { activeTcpConn }?.takeIf {
+                        isTcpConnHealthy(it, port, innerIpsec)
+                    }
+                    if (healthy != null) {
+                        healthy
+                    } else {
+                        if (closed.get()) return false
+                        return try {
+                            callSignalingIo.execute {
+                                if (!closed.get()) {
+                                    sendCallRequest(
+                                        bytes = bytes,
+                                        invite = invite,
+                                        bestEffortOnly = false,
+                                        deferReconnect = false
+                                    )
+                                }
+                            }
+                            log("↻ [通话信令] SIP/TCP 需重建，已转异步发送避免阻塞 RX 线程")
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
                     }
                 } else {
                     ensureActiveTcp(
@@ -2070,6 +2120,7 @@ class ImsSipClient(
                     recentIncomingInvites.clear()
                     recentOutgoingInvites.clear()
                     sipTimers.shutdownNow()
+                    callSignalingIo.shutdownNow()
                 }
             }
             if (unregisterAuth != null) {
