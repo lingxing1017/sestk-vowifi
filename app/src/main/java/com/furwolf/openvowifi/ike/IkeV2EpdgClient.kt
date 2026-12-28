@@ -388,8 +388,16 @@ class IkeV2EpdgClient {
                     else ->
                         "IKE_SA_INIT 超时无响应（请检查运营商是否屏蔽当前IP/网络是否放行UDP 500）"
                 }
-                val respRaw = sendAndReceive(transport, remoteAddr, remoteHost, 500, false, realMessage1, log)
-                    ?: return AttemptOutcome(EpdgResult(false, failureReason = initTimeoutReason))
+                val respRaw = sendAndReceive(
+                    transport = transport,
+                    remoteAddr = remoteAddr,
+                    remoteHost = remoteHost,
+                    port = 500,
+                    addNonEspMarker = false,
+                    ikePacket = realMessage1,
+                    log = log,
+                    acceptResponse = { IkeMessageGuard.isAssociatedResponse(it, spiI, null, EXCH_IKE_SA_INIT, 0) }
+                ) ?: return AttemptOutcome(EpdgResult(false, failureReason = initTimeoutReason))
 
                 if (respRaw.size < 28) {
                     return AttemptOutcome(EpdgResult(false, failureReason = "IKE_SA_INIT 响应长度异常: ${respRaw.size}"))
@@ -900,92 +908,99 @@ class IkeV2EpdgClient {
         var loggedCryptoDrop = false
         var loggedPlaintextDrop = false
 
-        for (retry in 1..2) {
-            if (remoteHost != null) {
-                transport.sendToHost(wireBytes, wireBytes.size, remoteHost, port)
-            } else {
-                transport.send(wireBytes, wireBytes.size, remoteAddr, port)
-            }
-            val deadline = System.currentTimeMillis() + 7000
-            while (System.currentTimeMillis() < deadline) {
-                val buf = ByteArray(8192)
-                val recv = try {
-                    transport.receive(buf)
-                } catch (_: SocketTimeoutException) {
-                    break
-                }
-                val unwrapped = unwrapUdpWire(buf.copyOfRange(0, recv.length), addNonEspMarker)
-
-                // ① 长度与关联性门卫（失败报文直接丢弃，继续等待真实响应）
-                val raw = IkeMessageGuard.trimToIkeLength(unwrapped) ?: continue
-                if (!IkeMessageGuard.isAssociatedResponse(
-                        raw, spiI, spiR, exchangeType, messageId
-                    )
-                ) {
-                    continue
-                }
-
-                val nextPl = raw[16].toInt() and 0xFF
-                if (nextPl == PL_SK) {
-                    if (raw.size < 32 || !IkeMessageGuard.skPayloadLengthMatches(raw)) continue
-                    val innerFirst = raw[28].toInt() and 0xFF
-                    val plain = try {
-                        IkeCrypto.decryptSkOrSkfPayload(keys, raw, 32)
-                    } catch (e: Throwable) {
-                        if (!loggedCryptoDrop) {
-                            loggedCryptoDrop = true
-                            log("    ⚠️ 丢弃加密/完整性校验失败的 IKE 响应 (msgId=$messageId, ${e.javaClass.simpleName})，继续等待")
-                        }
-                        continue
-                    }
-                    return parsePayloads(innerFirst, plain, 0, plain.size)
-                } else if (nextPl == PL_SKF) {
-                    // RFC 7383 IKEv2 分片重组
-                    if (raw.size < 36) continue
-                    if (!IkeMessageGuard.skPayloadLengthMatches(raw)) continue
-                    val fragHeader = IkeMessageGuard.parseSkfFragmentHeader(raw) ?: continue
-                    val (fragNum, total) = fragHeader
-                    if (totalFrags >= 0 && total != totalFrags) continue // 分片总数前后不一致
-                    val innerFirst = raw[28].toInt() and 0xFF
-                    val plainFrag = try {
-                        IkeCrypto.decryptSkOrSkfPayload(keys, raw, 36)
-                    } catch (e: Throwable) {
-                        if (!loggedCryptoDrop) {
-                            loggedCryptoDrop = true
-                            log("    ⚠️ 丢弃加密/完整性校验失败的 IKE 分片 (msgId=$messageId, frag=$fragNum, ${e.javaClass.simpleName})，继续等待")
-                        }
-                        continue
-                    }
-                    if (fragMap[fragNum] == null) { // 重复/重放分片不覆盖首个有效值
-                        fragMap[fragNum] = plainFrag
-                    }
-                    totalFrags = total
-                    if (fragNum == 1) firstInnerFromFrag1 = innerFirst
-
-                    if (totalFrags > 0 && (1..totalFrags).all { fragMap[it] != null }) {
-                        val combined = ByteArrayOutputStream()
-                        for (i in 1..totalFrags) {
-                            combined.write(fragMap[i])
-                        }
-                        val fullPlain = combined.toByteArray()
-                        log("    ✅ IKEv2 分片重组完成 (共 $totalFrags 片, ${fullPlain.size}B)")
-                        return parsePayloads(firstInnerFromFrag1, fullPlain, 0, fullPlain.size)
-                    }
+        try {
+            for (retry in 1..2) {
+                if (remoteHost != null) {
+                    transport.sendToHost(wireBytes, wireBytes.size, remoteHost, port)
                 } else {
-                    // 加密阶段一律忽略明文载荷（含纯 Notify 错误响应）：
-                    // IKE SA 已建立（密钥已派生），按 RFC 7296 §2.21.2 该阶段错误必须在 SK 内携带；
-                    // 未认证明文报文一律丢弃并继续等待真实 SK/SKF 响应，绝不进入协议状态机
-                    // （否则伪造错误 Notify 可触发 NAI 回退/终止建链）。VOXI 实测 IKE_AUTH 响应均为 SK/SKF。
-                    if (!loggedPlaintextDrop) {
-                        loggedPlaintextDrop = true
-                        log("    ⚠️ 丢弃加密阶段收到的明文 IKE 报文 (nextPayload=$nextPl, msgId=$messageId)，等待 SK/SKF")
-                    }
-                    continue
+                    transport.send(wireBytes, wireBytes.size, remoteAddr, port)
                 }
+                val deadlineNs = System.nanoTime() + 7_000_000_000L
+                while (true) {
+                    val remainingMs = ((deadlineNs - System.nanoTime()) / 1_000_000L).toInt()
+                    if (remainingMs <= 0) break
+                    transport.setSoTimeout(remainingMs)
+                    val buf = ByteArray(8192)
+                    val recv = try {
+                        transport.receive(buf)
+                    } catch (_: SocketTimeoutException) {
+                        break
+                    }
+                    val unwrapped = unwrapUdpWire(buf.copyOfRange(0, recv.length), addNonEspMarker)
+
+                    // ① 长度与关联性门卫（失败报文直接丢弃，继续等待真实响应）
+                    val raw = IkeMessageGuard.trimToIkeLength(unwrapped) ?: continue
+                    if (!IkeMessageGuard.isAssociatedResponse(
+                            raw, spiI, spiR, exchangeType, messageId
+                        )
+                    ) {
+                        continue
+                    }
+
+                    val nextPl = raw[16].toInt() and 0xFF
+                    if (nextPl == PL_SK) {
+                        if (raw.size < 32 || !IkeMessageGuard.skPayloadLengthMatches(raw)) continue
+                        val innerFirst = raw[28].toInt() and 0xFF
+                        val plain = try {
+                            IkeCrypto.decryptSkOrSkfPayload(keys, raw, 32)
+                        } catch (e: Throwable) {
+                            if (!loggedCryptoDrop) {
+                                loggedCryptoDrop = true
+                                log("    ⚠️ 丢弃加密/完整性校验失败的 IKE 响应 (msgId=$messageId, ${e.javaClass.simpleName})，继续等待")
+                            }
+                            continue
+                        }
+                        return parsePayloads(innerFirst, plain, 0, plain.size)
+                    } else if (nextPl == PL_SKF) {
+                        // RFC 7383 IKEv2 分片重组
+                        if (raw.size < 36) continue
+                        if (!IkeMessageGuard.skPayloadLengthMatches(raw)) continue
+                        val fragHeader = IkeMessageGuard.parseSkfFragmentHeader(raw) ?: continue
+                        val (fragNum, total) = fragHeader
+                        if (totalFrags >= 0 && total != totalFrags) continue // 分片总数前后不一致
+                        val innerFirst = raw[28].toInt() and 0xFF
+                        val plainFrag = try {
+                            IkeCrypto.decryptSkOrSkfPayload(keys, raw, 36)
+                        } catch (e: Throwable) {
+                            if (!loggedCryptoDrop) {
+                                loggedCryptoDrop = true
+                                log("    ⚠️ 丢弃加密/完整性校验失败的 IKE 分片 (msgId=$messageId, frag=$fragNum, ${e.javaClass.simpleName})，继续等待")
+                            }
+                            continue
+                        }
+                        if (fragMap[fragNum] == null) { // 重复/重放分片不覆盖首个有效值
+                            fragMap[fragNum] = plainFrag
+                        }
+                        totalFrags = total
+                        if (fragNum == 1) firstInnerFromFrag1 = innerFirst
+
+                        if (totalFrags > 0 && (1..totalFrags).all { fragMap[it] != null }) {
+                            val combined = ByteArrayOutputStream()
+                            for (i in 1..totalFrags) {
+                                combined.write(fragMap[i])
+                            }
+                            val fullPlain = combined.toByteArray()
+                            log("    ✅ IKEv2 分片重组完成 (共 $totalFrags 片, ${fullPlain.size}B)")
+                            return parsePayloads(firstInnerFromFrag1, fullPlain, 0, fullPlain.size)
+                        }
+                    } else {
+                        // 加密阶段一律忽略明文载荷（含纯 Notify 错误响应）：
+                        // IKE SA 已建立（密钥已派生），按 RFC 7296 §2.21.2 该阶段错误必须在 SK 内携带；
+                        // 未认证明文报文一律丢弃并继续等待真实 SK/SKF 响应，绝不进入协议状态机
+                        // （否则伪造错误 Notify 可触发 NAI 回退/终止建链）。VOXI 实测 IKE_AUTH 响应均为 SK/SKF。
+                        if (!loggedPlaintextDrop) {
+                            loggedPlaintextDrop = true
+                            log("    ⚠️ 丢弃加密阶段收到的明文 IKE 报文 (nextPayload=$nextPl, msgId=$messageId)，等待 SK/SKF")
+                        }
+                        continue
+                    }
+                }
+                if (retry == 1) log("    ↻ 等待响应超时，重发报文 (msgId=$messageId)...")
             }
-            if (retry == 1) log("    ↻ 等待响应超时，重发报文 (msgId=$messageId)...")
+            return null
+        } finally {
+            runCatching { transport.setSoTimeout(7000) }
         }
-        return null
     }
 
     private fun sendAndReceive(
@@ -995,31 +1010,40 @@ class IkeV2EpdgClient {
         port: Int,
         addNonEspMarker: Boolean,
         ikePacket: ByteArray,
-        log: (String) -> Unit
+        log: (String) -> Unit,
+        acceptResponse: (ByteArray) -> Boolean = { true }
     ): ByteArray? {
         val wire = wrapUdpWire(ikePacket, addNonEspMarker)
-        for (retry in 1..2) {
-            if (remoteHost != null) {
-                transport.sendToHost(wire, wire.size, remoteHost, port)
-            } else {
-                transport.send(wire, wire.size, remoteAddr, port)
-            }
-            val deadline = System.currentTimeMillis() + 7000
-            while (System.currentTimeMillis() < deadline) {
-                val buf = ByteArray(8192)
-                val recv = try {
-                    transport.receive(buf)
-                } catch (_: SocketTimeoutException) {
-                    break
+        try {
+            for (retry in 1..2) {
+                if (remoteHost != null) {
+                    transport.sendToHost(wire, wire.size, remoteHost, port)
+                } else {
+                    transport.send(wire, wire.size, remoteAddr, port)
                 }
-                val unwrapped = unwrapUdpWire(buf.copyOfRange(0, recv.length), addNonEspMarker)
-                // IKE Length 字段非法的报文（截断/超界）直接丢弃，继续等待
-                val trimmed = IkeMessageGuard.trimToIkeLength(unwrapped) ?: continue
-                return trimmed
+                val deadlineNs = System.nanoTime() + 7_000_000_000L
+                while (true) {
+                    val remainingMs = ((deadlineNs - System.nanoTime()) / 1_000_000L).toInt()
+                    if (remainingMs <= 0) break
+                    transport.setSoTimeout(remainingMs)
+                    val buf = ByteArray(8192)
+                    val recv = try {
+                        transport.receive(buf)
+                    } catch (_: SocketTimeoutException) {
+                        break
+                    }
+                    val unwrapped = unwrapUdpWire(buf.copyOfRange(0, recv.length), addNonEspMarker)
+                    // IKE Length 字段非法或非关联报文直接丢弃，继续等待，不消耗重试次数
+                    val trimmed = IkeMessageGuard.trimToIkeLength(unwrapped) ?: continue
+                    if (!acceptResponse(trimmed)) continue
+                    return trimmed
+                }
+                if (retry == 1) log("    ↻ UDP :$port 超时，重试一次...")
             }
-            if (retry == 1) log("    ↻ UDP :$port 超时，重试一次...")
+            return null
+        } finally {
+            runCatching { transport.setSoTimeout(7000) }
         }
-        return null
     }
 
     private fun wrapUdpWire(ikePacket: ByteArray, addNonEspMarker: Boolean): ByteArray {
