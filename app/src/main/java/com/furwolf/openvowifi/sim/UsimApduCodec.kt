@@ -214,12 +214,12 @@ object UsimApduCodec {
     }
 
     fun maskImsiForLog(imsi: String): String {
-        if (imsi.length < 9) return imsi
+        if (imsi.length <= 9) return "[已隐藏]"
         return "${imsi.take(6)}******${imsi.takeLast(3)}"
     }
 
     fun maskIccidForLog(iccid: String): String {
-        if (iccid.length < 10) return iccid
+        if (iccid.length <= 10) return "[已隐藏]"
         return "${iccid.take(6)}**********${iccid.takeLast(2)}"
     }
 

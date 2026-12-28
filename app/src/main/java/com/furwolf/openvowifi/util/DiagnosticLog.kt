@@ -8,7 +8,10 @@ package com.furwolf.openvowifi.util
  */
 internal object DiagnosticLog {
     private val sensitiveField = Regex(
-        "(?im)^([ \\t]*(?:RAND|AUTN|AUTS|MSK|K_aut|EID|ICCID|nonce|Authorization|WWW-Authenticate|password|passwd|密码|代理密码|短信正文|内容)[ \\t]*[:=：][ \\t]*).*$"
+        "(?im)^([ \\t]*(?:RAND|AUTN|AUTS|MSK|K_aut|EID|ICCID|nonce|Proxy-Authorization|Proxy-Authenticate|Authorization|WWW-Authenticate|password|passwd|密码|代理密码|短信正文|内容)[ \\t]*[:=：][ \\t]*).*$"
+    )
+    private val inlineSensitiveField = Regex(
+        "(?i)(\\b(?:RAND|AUTN|AUTS|MSK|K_aut|EID|ICCID|nonce|password|passwd)[ \\t]*[:=：][ \\t]*)(?!\\[已隐藏\\])[^\\s,;]+"
     )
     private val rawApdu = Regex("(?i)(\\braw=)[0-9a-f]{12,}")
     private val socksAuthUri = Regex("(?i)(\\bsocks5h?://)[^\\s/@]+@")
@@ -32,7 +35,8 @@ internal object DiagnosticLog {
         // Certificate fingerprints are public and needed to configure ARA-M.
         if (line.trimStart().startsWith("当前App签名 SHA-")) return line
         val fields = sensitiveField.replace(line) { "${it.groupValues[1]}[已隐藏]" }
-        val noRaw = rawApdu.replace(fields) { "${it.groupValues[1]}[已隐藏]" }
+        val inlineFields = inlineSensitiveField.replace(fields) { "${it.groupValues[1]}[已隐藏]" }
+        val noRaw = rawApdu.replace(inlineFields) { "${it.groupValues[1]}[已隐藏]" }
         val noSocksCreds = socksAuthUri.replace(noRaw) { "${it.groupValues[1]}[已隐藏]@" }
         val maskedImsi = imsiField.replace(noSocksCreds) { "${it.groupValues[1]}${maskImsi(it.groupValues[2])}" }
         val maskedNai = naiIdentity.replace(maskedImsi) {
