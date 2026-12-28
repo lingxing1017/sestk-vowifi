@@ -46,31 +46,39 @@ object UsimApduCodec {
         val tag = data[0].toInt() and 0xFF
         return when (tag) {
             0xDB -> {
-                try {
-                    var pos = 1
-                    val resLen = data[pos++].toInt() and 0xFF
-                    val res = data.copyOfRange(pos, pos + resLen)
-                    pos += resLen
-                    val ckLen = data[pos++].toInt() and 0xFF
-                    val ck = data.copyOfRange(pos, pos + ckLen)
-                    pos += ckLen
-                    val ikLen = data[pos++].toInt() and 0xFF
-                    val ik = data.copyOfRange(pos, pos + ikLen)
-                    log("✅ $tagLabel AKA 鉴权成功 (0xDB): RES=${res.size}B, CK=${ck.size}B, IK=${ik.size}B")
-                    AkaAuthResult.Success(res, ck, ik)
-                } catch (e: Throwable) {
-                    AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDB 响应失败: ${e.message}")
+                var pos = 1
+                if (pos >= data.size) {
+                    return AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDB 响应失败: 缺少 RES 长度")
                 }
+                val resLen = data[pos++].toInt() and 0xFF
+                val res = sliceChecked(data, pos, resLen)
+                    ?: return AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDB 响应失败: RES 截断")
+                pos += resLen
+                if (pos >= data.size) {
+                    return AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDB 响应失败: 缺少 CK 长度")
+                }
+                val ckLen = data[pos++].toInt() and 0xFF
+                val ck = sliceChecked(data, pos, ckLen)
+                    ?: return AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDB 响应失败: CK 截断")
+                pos += ckLen
+                if (pos >= data.size) {
+                    return AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDB 响应失败: 缺少 IK 长度")
+                }
+                val ikLen = data[pos++].toInt() and 0xFF
+                val ik = sliceChecked(data, pos, ikLen)
+                    ?: return AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDB 响应失败: IK 截断")
+                log("✅ $tagLabel AKA 鉴权成功 (0xDB): RES=${res.size}B, CK=${ck.size}B, IK=${ik.size}B")
+                AkaAuthResult.Success(res, ck, ik)
             }
             0xDC -> {
-                try {
-                    val autsLen = data[1].toInt() and 0xFF
-                    val auts = data.copyOfRange(2, 2 + autsLen)
-                    log("⚠️ $tagLabel 返回 SQN 同步失败 (0xDC): AUTS=${auts.size}B")
-                    AkaAuthResult.SyncFailure(auts)
-                } catch (e: Throwable) {
-                    AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDC 响应失败: ${e.message}")
+                if (data.size < 2) {
+                    return AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDC 响应失败: 缺少 AUTS 长度")
                 }
+                val autsLen = data[1].toInt() and 0xFF
+                val auts = sliceChecked(data, 2, autsLen)
+                    ?: return AkaAuthResult.Error(sw, HexUtils.bytesToHex(resp), "解析 0xDC 响应失败: AUTS 截断")
+                log("⚠️ $tagLabel 返回 SQN 同步失败 (0xDC): AUTS=${auts.size}B")
+                AkaAuthResult.SyncFailure(auts)
             }
             else -> AkaAuthResult.Error(
                 sw,
@@ -218,5 +226,10 @@ object UsimApduCodec {
     fun isSuccessSw(sw: String, allowProactive91: Boolean = true): Boolean {
         if (sw.equals("9000", ignoreCase = true)) return true
         return allowProactive91 && sw.length == 4 && sw.startsWith("91", ignoreCase = true)
+    }
+
+    private fun sliceChecked(data: ByteArray, start: Int, len: Int): ByteArray? {
+        if (start < 0 || len < 0 || start > data.size - len) return null
+        return data.copyOfRange(start, start + len)
     }
 }
