@@ -575,15 +575,16 @@ fun OpenVoWiFiApp(
             // 悬浮层 6：顶栏状态胶囊 152dp 紧凑小浮窗（仅连接中 / 在线态弹出；离线直连不弹）
             val popoverTopOffset = with(density) { (topBarOnlyHeightPx.takeIf { it > 0 } ?: topHeaderHeightPx).toDp() } + statusTopPad
             if (statusPopoverOpen && state.connState != VoWiFiForegroundService.ConnState.OFFLINE) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { statusPopoverOpen = false }
-                        )
-                ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { statusPopoverOpen = false }
+                            )
+                    )
                     StatusCapsulePopover(
                         connState = state.connState,
                         isUsbMode = UsimClientFactory.isUsbMode(state.config.readerMode),

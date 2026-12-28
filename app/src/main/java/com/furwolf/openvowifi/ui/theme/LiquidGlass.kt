@@ -49,7 +49,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -509,21 +508,10 @@ fun LiquidGlassBackdrop(
 }
 
 /**
- * UI-001: 拦截空白区域未消费的点击与拖动事件，防止浮层（通话浮层/上浮面板/拨号盘）穿透到底层页面，
- * 同时不抢占内部子组件在 Main 阶段的正常点击与列表滚动。
+ * UI-001: 拦截同级底层页面的命中测试（与 Material3 Surface 一致），防止浮层（通话浮层/上浮面板/拨号盘）
+ * 空白区点击或滑动穿透到底层页面，同时不消费未达滑动阈值的 PointerEvent，避免打断内部列表与下拉手势。
  */
-fun Modifier.blockUnderlyingTouches(): Modifier = pointerInput(Unit) {
-    awaitPointerEventScope {
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Main)
-            event.changes.forEach { change ->
-                if (!change.isConsumed) {
-                    change.consume()
-                }
-            }
-        }
-    }
-}
+fun Modifier.blockUnderlyingTouches(): Modifier = pointerInput(Unit) {}
 
 /**
  * 轻透液态琉璃卡片：顶部折光高光边 + 浅色外轮廓压边防白叠白 + 微弱内顶光泽 + 可选悬浮级实时模糊。
