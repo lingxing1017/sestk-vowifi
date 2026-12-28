@@ -6,6 +6,7 @@ import android.content.Context
 import android.se.omapi.Channel
 import android.se.omapi.SEService
 import android.se.omapi.Session
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -504,7 +505,11 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
             return AkaAuthResult.Error("N/A", "", "RAND/AUTN 长度非法: ${rand.size}/${autn.size}")
         }
         val apdu = UsimApduCodec.buildAuthenticateApdu(rand, autn)
-        val resp = transmitWithAutoGetResponse(ch, apdu)
+        val resp = try {
+            transmitWithAutoGetResponse(ch, apdu)
+        } catch (e: Throwable) {
+            return AkaAuthResult.Error("IO", "", "$tagLabel 鉴权通道异常: ${e.message ?: e.javaClass.simpleName}")
+        }
         return UsimApduCodec.parseAuthenticateResponse(resp, tagLabel, log)
     }
 
@@ -551,7 +556,7 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
         for (sel in selectAttempts) {
             try {
                 val r = transmitWithAutoGetResponse(ch, sel)
-                if (HexUtils.getStatusWord(r) == "9000") return true
+                if (UsimApduCodec.isSuccessSw(HexUtils.getStatusWord(r))) return true
             } catch (_: Throwable) {
             }
         }
@@ -566,7 +571,7 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
             resp = transmitWithAutoGetResponse(ch, byteArrayOf(0x00, 0xB2.toByte(), recordNum.toByte(), 0x04, le))
             sw = HexUtils.getStatusWord(resp)
         }
-        if (sw != "9000" || resp.size <= 2) return null
+        if (!UsimApduCodec.isSuccessSw(sw) || resp.size <= 2) return null
         return resp.copyOfRange(0, resp.size - 2)
     }
 
@@ -578,7 +583,7 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
             resp = transmitWithAutoGetResponse(ch, byteArrayOf(0x00, 0xB0.toByte(), 0x00, 0x00, le))
             sw = HexUtils.getStatusWord(resp)
         }
-        if (sw != "9000" || resp.size <= 2) return null
+        if (!UsimApduCodec.isSuccessSw(sw) || resp.size <= 2) return null
         return resp.copyOfRange(0, resp.size - 2)
     }
 
@@ -598,9 +603,19 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
 
     private fun transmitWithAutoGetResponse(ch: Channel, apdu: ByteArray): ByteArray {
         var resp = ch.transmit(apdu)
-        if (resp.size >= 2 && resp[resp.size - 2] == 0x61.toByte()) {
+        if (resp.size < 2 || resp[resp.size - 2] != 0x61.toByte()) return resp
+        val combined = ByteArrayOutputStream()
+        var steps = 0
+        while (resp.size >= 2 && resp[resp.size - 2] == 0x61.toByte() && steps < 8) {
+            if (resp.size > 2) combined.write(resp, 0, resp.size - 2)
             val le = resp[resp.size - 1]
             resp = ch.transmit(byteArrayOf(0x00, 0xC0.toByte(), 0x00, 0x00, le))
+            steps++
+        }
+        if (resp.size >= 2) {
+            combined.write(resp, 0, resp.size - 2)
+            combined.write(resp, resp.size - 2, 2)
+            return combined.toByteArray()
         }
         return resp
     }
@@ -620,6 +635,7 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
         session = null
         seService = null
         executor = null
+        activeReaderName = ""
         matchedUsimAid = ""
         matchedIsimAid = ""
     }
