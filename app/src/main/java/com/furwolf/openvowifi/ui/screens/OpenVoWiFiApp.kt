@@ -568,6 +568,9 @@ fun OpenVoWiFiApp(
                     onClear = actions::onClearLogs,
                     onCopyAll = {
                         actions.onCopyText("调试日志", state.logLines.joinToString("\n"), showBanner = false)
+                    },
+                    onCopyLine = { line ->
+                        actions.onCopyText("日志行", line, showBanner = true)
                     }
                 )
             }

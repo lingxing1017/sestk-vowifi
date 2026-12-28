@@ -131,6 +131,10 @@ class VoWiFiForegroundService : Service() {
             logLines.toList()
         }
 
+        fun getLogLinesSnapshotWithSeq(): Pair<List<String>, Long> = synchronized(logLock) {
+            logLines.toList() to logSeq
+        }
+
         fun clearLogs() {
             synchronized(logLock) {
                 logLines.clear()

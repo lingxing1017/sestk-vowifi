@@ -12,6 +12,8 @@ import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.Settings
 import android.widget.Toast
@@ -43,6 +45,7 @@ import com.furwolf.openvowifi.ui.screens.SmsPeerMatcher
 import com.furwolf.openvowifi.ui.screens.Socks5ProbeUiState
 import com.furwolf.openvowifi.ui.theme.OpenVoWiFiTheme
 import rikka.shizuku.Shizuku
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
@@ -59,6 +62,16 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     private var pendingUsbAction: (() -> Unit)? = null
     private var socks5ProbeSeq: Long = 0L
     private val permPrefs by lazy { getSharedPreferences("vowifi_perm_prefs", Context.MODE_PRIVATE) }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val logFlushPending = AtomicBoolean(false)
+    private val logFlushRunnable = Runnable {
+        logFlushPending.set(false)
+        if (!uiState.logSheetOpen) return@Runnable
+        val (lines, seq) = VoWiFiForegroundService.getLogLinesSnapshotWithSeq()
+        if (seq != uiState.logSeq) {
+            uiState = uiState.copy(logLines = lines, logSeq = seq)
+        }
+    }
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -164,10 +177,11 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
 
         override fun onOpenLogSheet() {
+            val (lines, seq) = VoWiFiForegroundService.getLogLinesSnapshotWithSeq()
             uiState = uiState.copy(
                 logSheetOpen = true,
-                logLines = VoWiFiForegroundService.getLogLinesSnapshot(),
-                logSeq = VoWiFiForegroundService.logSeq
+                logLines = lines,
+                logSeq = seq
             )
         }
 
@@ -407,7 +421,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
         override fun onClearLogs() {
             VoWiFiForegroundService.clearLogs()
-            uiState = uiState.copy(logLines = emptyList(), logSeq = VoWiFiForegroundService.logSeq)
+            val (lines, seq) = VoWiFiForegroundService.getLogLinesSnapshotWithSeq()
+            uiState = uiState.copy(logLines = lines, logSeq = seq)
         }
 
         override fun onCopyText(label: String, text: String, showBanner: Boolean) {
@@ -496,6 +511,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     }
 
     override fun onStop() {
+        mainHandler.removeCallbacks(logFlushRunnable)
+        logFlushPending.set(false)
         super.onStop()
         VoWiFiForegroundService.removeListener(this)
     }
@@ -528,11 +545,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     }
 
     override fun onLogAppended(line: String) {
-        runOnUiThread {
-            uiState = uiState.copy(
-                logLines = VoWiFiForegroundService.getLogLinesSnapshot(),
-                logSeq = VoWiFiForegroundService.logSeq
-            )
+        if (logFlushPending.compareAndSet(false, true)) {
+            mainHandler.postDelayed(logFlushRunnable, 60L)
         }
     }
 
@@ -636,6 +650,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         val svc = VoWiFiForegroundService.instance
         val peer = uiState.activeChatPeer
         val call = VoWiFiForegroundService.currentCall
+        val (logLines, logSeq) = VoWiFiForegroundService.getLogLinesSnapshotWithSeq()
         uiState = uiState.copy(
             connState = VoWiFiForegroundService.currentState,
             statusText = VoWiFiForegroundService.currentStatusText,
@@ -650,8 +665,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             chatMessages = if (peer != null) repo.getMessages(peer) else emptyList(),
             totalUnread = repo.getTotalUnreadCount(),
             callLogs = callLogRepo.getCallLogs(),
-            logLines = VoWiFiForegroundService.getLogLinesSnapshot(),
-            logSeq = VoWiFiForegroundService.logSeq
+            logLines = logLines,
+            logSeq = logSeq
         )
     }
 

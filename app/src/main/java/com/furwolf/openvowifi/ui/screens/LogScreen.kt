@@ -2,10 +2,13 @@ package com.furwolf.openvowifi.ui.screens
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +27,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
@@ -37,7 +39,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -63,6 +67,8 @@ import com.furwolf.openvowifi.ui.theme.GlassPill
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 /**
  * 全局底部上浮极简深海烟熏玻璃日志抽屉（UI-025 + UI-019 + UI-022）：
@@ -71,6 +77,7 @@ import kotlinx.coroutines.delay
  * - 空日志禁用「清空」与「复制全部」；非空「清空」需二次确认；「复制全部」原地 1.2s 变 ✓ 已复制
  * - 不设常驻脱敏提示条，保持终端阅读高度极简
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LogGlassSheet(
     lines: List<String>,
@@ -78,12 +85,15 @@ fun LogGlassSheet(
     onDismiss: () -> Unit,
     onClear: () -> Unit,
     onCopyAll: () -> Unit,
+    onCopyLine: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val glass = LiquidGlassTheme.colors
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
 
     var autoScroll by remember { mutableStateOf(true) }
+    var userScrolledDown by remember { mutableStateOf(false) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var copyTick by remember { mutableIntStateOf(0) }
@@ -100,23 +110,33 @@ fun LogGlassSheet(
     }
 
     LaunchedEffect(logSeq, lines.size, autoScroll) {
-        if (autoScroll && lines.isNotEmpty()) {
+        if (autoScroll && lines.isNotEmpty() && !listState.isScrollInProgress) {
             listState.scrollToItem(lines.lastIndex)
         }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling && !autoScroll && userScrolledDown && !listState.canScrollForward && lines.isNotEmpty()) {
+                    autoScroll = true
+                    userScrolledDown = false
+                }
+            }
     }
 
     val manualScrollDetector = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput) {
-                    if (available.y > 4f && autoScroll) {
-                        // 用户手指向上拉查看历史日志 -> 暂停自动滚底
-                        autoScroll = false
-                    } else if (available.y < -4f && !autoScroll) {
-                        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                        if (lastVisible >= listState.layoutInfo.totalItemsCount - 2) {
-                            autoScroll = true
-                        }
+                    if (available.y > 0f) {
+                        // 用户手指向上拉查看历史日志 -> 立即暂停自动滚底
+                        userScrolledDown = false
+                        if (autoScroll) autoScroll = false
+                    } else if (available.y < 0f) {
+                        // 仅记录下滑意图，待滑动和惯性停稳在底部后再恢复自动滚底，避免中途抢断手势
+                        userScrolledDown = true
                     }
                 }
                 return Offset.Zero
@@ -248,7 +268,12 @@ fun LogGlassSheet(
                     shadowElevation = 4.dp,
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        autoScroll = !autoScroll
+                        val next = !autoScroll
+                        autoScroll = next
+                        userScrolledDown = false
+                        if (next && lines.isNotEmpty()) {
+                            scope.launch { listState.scrollToItem(lines.lastIndex) }
+                        }
                     }
                 ) {
                     Text(
@@ -340,24 +365,38 @@ fun LogGlassSheet(
                         modifier = Modifier.align(Alignment.Center)
                     )
                 } else {
-                    SelectionContainer {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .nestedScroll(manualScrollDetector),
-                            contentPadding = PaddingValues(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            itemsIndexed(lines) { _, line ->
-                                Text(
-                                    text = line,
-                                    color = smokedLogLineColor(line),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.5.sp
-                                )
-                            }
+                    val baseSeq = (logSeq - lines.size).coerceAtLeast(0L)
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(manualScrollDetector),
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        itemsIndexed(
+                            items = lines,
+                            key = { idx, _ -> baseSeq + idx }
+                        ) { _, line ->
+                            val lineColor = remember(line) { smokedLogLineColor(line) }
+                            Text(
+                                text = line,
+                                color = lineColor,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.5.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {},
+                                        onLongClick = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            onCopyLine(line)
+                                        }
+                                    )
+                            )
                         }
                     }
                 }
