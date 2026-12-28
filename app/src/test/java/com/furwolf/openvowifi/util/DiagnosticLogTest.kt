@@ -32,4 +32,20 @@ class DiagnosticLogTest {
         assertTrue(display.contains("SW=9000"))
         assertTrue(display.contains("socks5://[已隐藏]@proxy.example:1080"))
     }
+
+    @Test fun redactsProxyAuthorizationAndInlineSecrets() {
+        val log = "Proxy-Authorization: Digest username=\"u\", response=\"deadbeef1234\"\n" +
+            "Proxy-Authenticate: Digest realm=\"ims\", nonce=\"cafebabe\"\n" +
+            "Card read ok ICCID=89860012345678901234, password=topSecret99; RAND=0011223344556677"
+        val display = DiagnosticLog.forDisplay(log)
+
+        for (secret in listOf("deadbeef1234", "cafebabe", "89860012345678901234", "topSecret99", "0011223344556677")) {
+            assertFalse("Expected secret hidden: $secret in:\n$display", display.contains(secret))
+        }
+        assertTrue(display.contains("Proxy-Authorization: [已隐藏]"))
+        assertTrue(display.contains("Proxy-Authenticate: [已隐藏]"))
+        assertTrue(display.contains("ICCID=[已隐藏]"))
+        assertTrue(display.contains("password=[已隐藏]"))
+        assertTrue(display.contains("RAND=[已隐藏]"))
+    }
 }
