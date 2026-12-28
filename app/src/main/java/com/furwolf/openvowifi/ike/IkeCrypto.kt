@@ -172,11 +172,15 @@ object IkeCrypto {
     ) {
         fun computeSharedSecret(peerPublicBytes: ByteArray): ByteArray {
             if (modpPrime != null && modpPriv != null) {
+                require(peerPublicBytes.isNotEmpty()) { "MODP 对端公钥为空" }
                 val peerPub = BigInteger(1, peerPublicBytes)
                 val shared = peerPub.modPow(modpPriv, modpPrime)
                 return toFixedLengthUnsigned(shared, modpSize)
             }
             if (ecPair != null) {
+                require(peerPublicBytes.size == ecCoordLen * 2) {
+                    "ECDH 对端公钥长度非法: ${peerPublicBytes.size}B (期望 ${ecCoordLen * 2}B)"
+                }
                 val x = peerPublicBytes.copyOfRange(0, ecCoordLen)
                 val y = peerPublicBytes.copyOfRange(ecCoordLen, ecCoordLen * 2)
                 val localPub = ecPair.public as ECPublicKey
@@ -437,6 +441,9 @@ object IkeCrypto {
     ): ByteArray {
         val suite = keys.suite
         return if (suite.isAead) {
+            if (fullPacket.size < skHeaderEndOffset + 8 + 16) {
+                throw IllegalArgumentException("AEAD 加密报文长度过短: ${fullPacket.size}")
+            }
             val key = keys.skEr.copyOfRange(0, suite.encrKeyBytes)
             val salt = keys.skEr.copyOfRange(suite.encrKeyBytes, suite.encrKeyBytes + 4)
             val iv = fullPacket.copyOfRange(skHeaderEndOffset, skHeaderEndOffset + 8)

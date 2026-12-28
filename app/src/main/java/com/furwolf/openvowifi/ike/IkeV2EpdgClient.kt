@@ -459,6 +459,9 @@ class IkeV2EpdgClient {
             val suite = parseChosenIkeProposal(sar1.body)
             log("✅ 协商 IKE 算法套件: $suite")
 
+            if (ker.body.size <= 4) {
+                return AttemptOutcome(EpdgResult(false, failureReason = "IKE_SA_INIT 响应 KE 载荷过短: ${ker.body.size}B"))
+            }
             val peerKePub = ker.body.copyOfRange(4, ker.body.size)
             val sharedSecret = dhPair.computeSharedSecret(peerKePub)
             val ikeKeys = IkeCrypto.deriveIkeSaKeys(suite, ni, nr, sharedSecret, spiI, spiR)
@@ -1198,9 +1201,11 @@ class IkeV2EpdgClient {
     }
 
     private fun parseChosenIkeProposal(saBody: ByteArray): IkeCrypto.NegotiatedIkeSuite {
+        require(saBody.size >= 8) { "IKE SA 响应载荷过短: ${saBody.size}B" }
         val spiSize = saBody[6].toInt() and 0xFF
         val numTransforms = saBody[7].toInt() and 0xFF
         var pos = 8 + spiSize
+        require(pos <= saBody.size) { "IKE SA 响应 SPI 长度越界: spiSize=$spiSize, size=${saBody.size}" }
         var encrId = IkeCrypto.ENCR_AES_CBC
         var encrBits = 128
         var prfId = IkeCrypto.PRF_HMAC_SHA2_256
@@ -1210,12 +1215,15 @@ class IkeV2EpdgClient {
         for (i in 0 until numTransforms) {
             if (pos + 8 > saBody.size) break
             val tLen = readUInt16(saBody, pos + 2)
+            require(tLen >= 8 && pos + tLen <= saBody.size) {
+                "IKE SA Transform 长度非法: tLen=$tLen, pos=$pos, size=${saBody.size}"
+            }
             val tType = saBody[pos + 4].toInt() and 0xFF
             val tId = readUInt16(saBody, pos + 6)
             when (tType) {
                 1 -> {
                     encrId = tId
-                    if (tLen >= 12 && (saBody[pos + 8].toInt() and 0x80) != 0 && (saBody[pos + 9].toInt() and 0xFF) == 14) {
+                    if (tLen >= 12 && pos + 12 <= saBody.size && (saBody[pos + 8].toInt() and 0x80) != 0 && (saBody[pos + 9].toInt() and 0xFF) == 14) {
                         encrBits = readUInt16(saBody, pos + 10)
                     }
                 }
@@ -1315,9 +1323,11 @@ class IkeV2EpdgClient {
     }
 
     private fun parseChosenChildProposal(saBody: ByteArray): Pair<IkeCrypto.NegotiatedChildSuite, ByteArray> {
+        require(saBody.size >= 8) { "Child SA 响应载荷过短: ${saBody.size}B" }
         val spiSize = saBody[6].toInt() and 0xFF
         val numTransforms = saBody[7].toInt() and 0xFF
-        val spiR = if (spiSize > 0 && 8 + spiSize <= saBody.size) {
+        require(8 + spiSize <= saBody.size) { "Child SA 响应 SPI 长度越界: spiSize=$spiSize, size=${saBody.size}" }
+        val spiR = if (spiSize > 0) {
             saBody.copyOfRange(8, 8 + spiSize)
         } else {
             ByteArray(4)
@@ -1329,12 +1339,15 @@ class IkeV2EpdgClient {
         for (i in 0 until numTransforms) {
             if (pos + 8 > saBody.size) break
             val tLen = readUInt16(saBody, pos + 2)
+            require(tLen >= 8 && pos + tLen <= saBody.size) {
+                "Child SA Transform 长度非法: tLen=$tLen, pos=$pos, size=${saBody.size}"
+            }
             val tType = saBody[pos + 4].toInt() and 0xFF
             val tId = readUInt16(saBody, pos + 6)
             when (tType) {
                 1 -> {
                     encrId = tId
-                    if (tLen >= 12 && (saBody[pos + 8].toInt() and 0x80) != 0 && (saBody[pos + 9].toInt() and 0xFF) == 14) {
+                    if (tLen >= 12 && pos + 12 <= saBody.size && (saBody[pos + 8].toInt() and 0x80) != 0 && (saBody[pos + 9].toInt() and 0xFF) == 14) {
                         encrBits = readUInt16(saBody, pos + 10)
                     }
                 }
