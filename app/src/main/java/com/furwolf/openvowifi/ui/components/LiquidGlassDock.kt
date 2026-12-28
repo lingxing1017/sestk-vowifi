@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -87,7 +88,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -783,6 +786,7 @@ private fun DockTabsRow(
                         modifier = Modifier.size(20.dp)
                     )
                     if (idx == 0 && unreadCount > 0) {
+                        val badgeText = if (unreadCount > 99) "99+" else unreadCount.toString()
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -791,16 +795,26 @@ private fun DockTabsRow(
                                     translationX = 7.dp.toPx()
                                     translationY = (-4).dp.toPx()
                                 }
+                                .defaultMinSize(minWidth = 14.dp, minHeight = 14.dp)
                                 .clip(CircleShape)
                                 .background(glass.dangerFill)
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                .padding(horizontal = if (badgeText.length > 1) 4.dp else 2.dp)
                         ) {
                             Text(
-                                text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                                text = badgeText,
                                 color = glass.onDangerFill,
                                 fontSize = 9.sp,
-                                lineHeight = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                lineHeight = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    lineHeightStyle = LineHeightStyle(
+                                        alignment = LineHeightStyle.Alignment.Center,
+                                        trim = LineHeightStyle.Trim.Both
+                                    )
+                                )
                             )
                         }
                     }

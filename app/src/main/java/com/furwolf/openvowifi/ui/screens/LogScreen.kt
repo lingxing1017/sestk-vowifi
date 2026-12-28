@@ -52,8 +52,10 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furwolf.openvowifi.ui.theme.GlassDialog
@@ -183,6 +185,7 @@ fun LogGlassSheet(
                     color = glass.fg
                 )
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(glass.rimSubtle)
@@ -192,7 +195,16 @@ fun LogGlassSheet(
                         text = "${lines.size} 行",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
-                        color = glass.muted
+                        lineHeight = 14.sp,
+                        color = glass.muted,
+                        maxLines = 1,
+                        style = TextStyle(
+                            fontFeatureSettings = "tnum",
+                            lineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Center,
+                                trim = LineHeightStyle.Trim.Both
+                            )
+                        )
                     )
                 }
             }

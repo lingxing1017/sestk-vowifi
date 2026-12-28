@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -78,9 +79,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -443,30 +446,43 @@ private fun ConversationGlassCard(
                                     onCopyOtp(otp)
                                     otpCopyTick++
                                 }
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = if (otpCopied) "✓ 已复制" else otp,
                                 fontFamily = if (otpCopied) FontFamily.Default else FontFamily.Monospace,
                                 fontSize = 12.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (otpCopied) glass.onlineFg else glass.accentOnSoft,
                                 maxLines = 1
                             )
                         }
                     } else if (conv.unreadCount > 0) {
+                        val badgeText = if (conv.unreadCount > 99) "99+" else conv.unreadCount.toString()
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
                                 .clip(CircleShape)
                                 .background(glass.dangerFill)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = if (badgeText.length > 1) 6.dp else 4.dp)
                         ) {
                             Text(
-                                text = if (conv.unreadCount > 99) "99+" else conv.unreadCount.toString(),
+                                text = badgeText,
                                 color = glass.onDangerFill,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 11.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(
+                                    fontFeatureSettings = "tnum",
+                                    lineHeightStyle = LineHeightStyle(
+                                        alignment = LineHeightStyle.Alignment.Center,
+                                        trim = LineHeightStyle.Trim.Both
+                                    )
+                                )
                             )
                         }
                     }
