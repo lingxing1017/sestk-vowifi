@@ -47,8 +47,10 @@ class RtpAudioEngine(
     }
 
     private val running = AtomicBoolean(false)
+    @Volatile private var sessionActive = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
     private val speakerOn = AtomicBoolean(false)
+    private val dtmfLock = Any()
 
     @Volatile private var remoteIp: InetAddress? = null
     @Volatile private var remotePort: Int = -1
@@ -105,7 +107,7 @@ class RtpAudioEngine(
                 log("🔊 RTP 目标更新为 ${remoteMediaIp.hostAddress}:$remoteMediaPort (${chosenCodec.type.displayName})")
                 return
             }
-            close()
+            stopSession(joinThreads = true)
         }
 
         codec = chosenCodec
@@ -114,12 +116,14 @@ class RtpAudioEngine(
             isQuietPayload = { payload -> isQuietRtpPayload(chosenCodec, payload) }
         )
         jitterBuffer = activeJitterBuffer
+        val activeToken = AtomicBoolean(true)
+        sessionActive = activeToken
         running.set(true)
 
         configureAudioRouting()
 
         tunnel.registerMediaUdpPort(localRtpPort) { _, _, raw ->
-            if (!running.get()) return@registerMediaUdpPort
+            if (!activeToken.get()) return@registerMediaUdpPort
             val parsed = parseRtpPacket(raw, chosenCodec.payloadType) ?: return@registerMediaUdpPort
             if (firstRtpNotified.compareAndSet(false, true)) {
                 onFirstRtpReceived?.invoke()
@@ -129,8 +133,8 @@ class RtpAudioEngine(
 
         log("🔊 启动 RTP 语音引擎 (自适应 JitterBuffer 80~220ms+PLC): 本地:$localRtpPort <-> ${remoteMediaIp.hostAddress}:$remoteMediaPort | ${chosenCodec.type.displayName}, PT=${chosenCodec.payloadType}, octetAlign=${chosenCodec.octetAlign}, DTMF=${chosenCodec.dtmfPayloadType}")
 
-        rxThread = Thread({ runRxLoop(chosenCodec, activeJitterBuffer) }, "Rtp-RX").apply { isDaemon = true; start() }
-        txThread = Thread({ runTxLoop(chosenCodec) }, "Rtp-TX").apply { isDaemon = true; start() }
+        rxThread = Thread({ runRxLoop(chosenCodec, activeJitterBuffer, activeToken) }, "Rtp-RX").apply { isDaemon = true; start() }
+        txThread = Thread({ runTxLoop(chosenCodec, activeToken) }, "Rtp-TX").apply { isDaemon = true; start() }
     }
 
     /**
@@ -150,28 +154,33 @@ class RtpAudioEngine(
         }
         val dstIp = remoteIp ?: return
         val dstPort = remotePort
-        if (dstPort <= 0 || !running.get()) return
+        val activeToken = sessionActive
+        if (dstPort <= 0 || !activeToken.get()) return
 
         Thread({
-            try {
-                val step = c.type.sampleRate / 50
-                val ts = rtpTimestamp
-                for (i in 1..6) {
-                    val isEnd = i >= 4
-                    val duration = minOf(i, 4) * step
-                    val payload = byteArrayOf(
-                        eventCode.toByte(),
-                        ((if (isEnd) 0x80 else 0x00) or 10).toByte(),
-                        ((duration ushr 8) and 0xFF).toByte(),
-                        (duration and 0xFF).toByte()
-                    )
-                    sendRtpPacket(dstIp, dstPort, dtmfPt, marker = (i == 1), ts = ts, payload = payload)
-                    Thread.sleep(20)
+            synchronized(dtmfLock) {
+                try {
+                    if (!activeToken.get()) return@synchronized
+                    val step = c.type.sampleRate / 50
+                    val ts = rtpTimestamp
+                    for (i in 1..6) {
+                        if (!activeToken.get()) return@synchronized
+                        val isEnd = i >= 4
+                        val duration = minOf(i, 4) * step
+                        val payload = byteArrayOf(
+                            eventCode.toByte(),
+                            ((if (isEnd) 0x80 else 0x00) or 10).toByte(),
+                            ((duration ushr 8) and 0xFF).toByte(),
+                            (duration and 0xFF).toByte()
+                        )
+                        sendRtpPacket(dstIp, dstPort, dtmfPt, marker = (i == 1), ts = ts, payload = payload)
+                        if (i < 6) Thread.sleep(20)
+                    }
+                    log("🔢 已发送 DTMF '$digit' (PT=$dtmfPt)")
+                } catch (_: Throwable) {
                 }
-                log("🔢 已发送 DTMF '$digit' (PT=$dtmfPt)")
-            } catch (_: Throwable) {
             }
-        }, "Rtp-DTMF").start()
+        }, "Rtp-DTMF").apply { isDaemon = true; start() }
     }
 
     @Suppress("DEPRECATION")
@@ -204,7 +213,7 @@ class RtpAudioEngine(
     // =========================================================================
 
     @SuppressLint("MissingPermission")
-    private fun runTxLoop(c: SdpCodec.CodecChoice) {
+    private fun runTxLoop(c: SdpCodec.CodecChoice, active: AtomicBoolean) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         } catch (_: Throwable) {
@@ -254,8 +263,8 @@ class RtpAudioEngine(
             var isFirstPacket = true
             var ptsUs = 0L
 
-            while (running.get()) {
-                val read = readFully(recorder, pcmBuf)
+            while (active.get()) {
+                val read = readFully(recorder, pcmBuf, active)
                 if (read < frameBytes) continue
                 val inputPcm = if (muted.get()) silenceBuf else pcmBuf
 
@@ -314,7 +323,7 @@ class RtpAudioEngine(
                 }
             }
         } catch (e: Throwable) {
-            if (running.get()) {
+            if (active.get()) {
                 log("⚠️ RTP 上行音频线程异常: ${e.javaClass.simpleName}: ${e.message}")
             }
         } finally {
@@ -329,7 +338,7 @@ class RtpAudioEngine(
     // 下行 RX：Jitter Buffer 20ms 恒定节拍取出 -> 解码 / PLC 补帧 -> AudioTrack 播放
     // =========================================================================
 
-    private fun runRxLoop(c: SdpCodec.CodecChoice, activeJitterBuffer: RtpJitterBuffer) {
+    private fun runRxLoop(c: SdpCodec.CodecChoice, activeJitterBuffer: RtpJitterBuffer, active: AtomicBoolean) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         } catch (_: Throwable) {
@@ -386,7 +395,7 @@ class RtpAudioEngine(
             val frameNs = 20_000_000L // 20ms
             var nextTickNs = System.nanoTime()
 
-            while (running.get()) {
+            while (active.get()) {
                 val nowNs = System.nanoTime()
                 val sleepNs = nextTickNs - nowNs
                 if (sleepNs > 1_000_000L) {
@@ -503,7 +512,7 @@ class RtpAudioEngine(
                 nextTickNs += frameNs * playedFrames
             }
         } catch (e: Throwable) {
-            if (running.get()) {
+            if (active.get()) {
                 log("⚠️ RTP 下行音频线程异常: ${e.javaClass.simpleName}: ${e.message}")
             }
         } finally {
@@ -881,9 +890,9 @@ class RtpAudioEngine(
         return if ((a and 0x80) != 0) s else -s
     }
 
-    private fun readFully(recorder: AudioRecord, buf: ByteArray): Int {
+    private fun readFully(recorder: AudioRecord, buf: ByteArray, active: AtomicBoolean): Int {
         var total = 0
-        while (total < buf.size && running.get()) {
+        while (total < buf.size && active.get()) {
             val n = recorder.read(buf, total, buf.size - total)
             if (n <= 0) break
             total += n
@@ -891,9 +900,9 @@ class RtpAudioEngine(
         return total
     }
 
-    @Synchronized
-    override fun close() {
+    private fun stopSession(joinThreads: Boolean) {
         if (!running.compareAndSet(true, false)) return
+        sessionActive.set(false)
         tunnel.unregisterMediaUdpPort(localRtpPort)
         val stats = jitterBuffer.snapshotStats()
         log(
@@ -903,8 +912,22 @@ class RtpAudioEngine(
                 "溢出丢弃=${stats.overflowDropCount}, 峰值缓冲=${stats.peakBufferPackets}帧/目标${stats.peakTargetPackets}帧)"
         )
         jitterBuffer = RtpJitterBuffer()
-        txThread?.interrupt()
-        rxThread?.interrupt()
+        val oldTx = txThread
+        val oldRx = rxThread
+        txThread = null
+        rxThread = null
+        oldTx?.interrupt()
+        oldRx?.interrupt()
+        if (joinThreads) {
+            val current = Thread.currentThread()
+            if (oldTx != null && oldTx !== current) runCatching { oldTx.join(300) }
+            if (oldRx != null && oldRx !== current) runCatching { oldRx.join(300) }
+        }
         restoreAudioRouting()
+    }
+
+    @Synchronized
+    override fun close() {
+        stopSession(joinThreads = false)
     }
 }
