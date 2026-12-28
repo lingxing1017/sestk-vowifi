@@ -4,12 +4,13 @@
 
 > SESTK = **S**ecure-**E**lement + **eSTK**：把安全元素（SIM/eUICC）里的 EAP-AKA 钥匙，用在你自己的用户态 VoWiFi 隧道上。
 
-## 本分支新增能力（v2.5.1）
+## 本分支新增能力（v2.5.2）
 
-- **自适应 RTP 抖动缓冲与平滑语音恢复**：针对跨国及 SOCKS5 代理高抖动链路重构 `RtpJitterBuffer`，目标缓冲水位按到达抖动与欠载动态在 `80~220ms` 间自适应调节（上限 `480ms`），改用单调时钟计抖动；以单帧渐进追帧（优先裁静音/低能量帧与 AMR SID/NO_DATA）替代一次性硬切，并在重预缓冲期间持续喂静音帧、对 PLC 淡出与恢复帧头做短淡入以消除咔哒声；挂断统计拆分展示 `真丢包 / 欠载补帧 / 迟到丢弃 / 平滑追帧 / 溢出丢弃 / 峰值水位`，同步提升 `EspTunnel-RX` 收包线程优先级。
-- **用户态 SIP/TCP 路径自适应 MSS 与断连恢复**：按 IPv4/IPv6、内层 SIP IPsec、外层 ESP 与 SOCKS5 代理头部开销动态计算用户态 TCP 分段与通告 MSS，避免大号 SIP `MESSAGE`/`INVITE` 触发 PMTU 静默丢包；新增对端 ACK 跟踪与 `RST` 重置，SIP/TCP 超时或发包失败时自动重建连接并原字节重发同一事务（保留 `Call-ID`/`CSeq`/`Via branch` 防止重复发短信）。
-- **日志抽屉流畅度与浮层手势/徽章修复**：日志抽屉移除外层 `SelectionContainer` 改为按行长按复制并合并高频追加更新，拖动向上立即暂停滚底且到底后才恢复；修复浮层触摸拦截误取消子列表拖动的问题，并收紧未读角标与胶囊行高对齐视觉原型。
-- **既有核心能力（v2.5.0 / v2.4.0 基线）**：A1 紧凑 3-Tab 悬浮底栏与烟熏玻璃日志抽屉、顶栏三态单胶囊与失败提示闭环、配置页在线锁定与多 IMSI PLMN 切换、三级分级日志脱敏；完整 USIM/ISIM AID 发现与 Shizuku 一键读取、USB OTG CCID 读卡器直连与 USAT 切号、SOCKS5 UDP 代理与远端域名直传（`ATYP=0x03`）及内联延迟探测。
+- **僵尸 TCP / 内层 SA 自愈与主动 IKEv2 DPD 探活**：新增按需认证 `probeIkeDpd`、固定四元组单调递增 TCP ISN 与 RFC 5961 Challenge ACK 回 RST；TCP 保活与定期重注册连续失败或发信建链失败时自动执行串行化 DPD 探活并按外层隧道/内层 SA 故障触发恢复（活跃或振铃通话期间暂缓重建），同时将重连退避调整为更保守的 `5s/15s/30s/60s` 与 5 分钟稳定期重置。
+- **核心协议、媒体与安全稳定性修复**：修复 `ImsSipClient.close()` 在 TCP 模式下漏发 `BYE`/`CANCEL` 及 `EspTunnel-RX` 线程触发 TCP 重连时的自死锁隐患；外层 ESP CBC ICV 改用恒时比较 `MessageDigest.isEqual`；补齐 IKEv2 SA/KE/ECDH/AEAD 边界校验与单调时钟接收截止时间并过滤杂包；为 `RtpAudioEngine` 编解码切换增加会话级取消令牌、旧线程短 `join` 与守护序列化 DTMF。
+- **SIM 硬件、数据存储、服务生命周期与日志脱敏加固**：`UsimApduCodec` 拒绝截断 `0xDB`/`0xDC` 响应防止静默补零；OMAPI 客户端兼容 `91XX` 主动状态字、循环读取多段 `61XX` 并捕获鉴权通道异常；Shizuku 命令执行并发排空 stderr 并设 10s 超时；`SmsRepository` / `CallLogRepository` 统一为进程级 WAL 单例并将前台服务写库与未读统计移出主线程；有界化并停服清理长短信分片缓存、修复 `ToneGenerator` 泄漏与重复重建；诊断日志增补 `Proxy-Authorization` 与行中敏感键值脱敏。
+- **UI 流畅度与胶水层清理**：串行化 `MainActivity` 卡片/诊断后台任务并校验页面存活与原子日志快照；优化键盘动画全树重组与悬浮底栏 120Hz 拖动逐帧 `Path` 分配，移出组合期状态写回，改用 `java.time` 动态时区格式化时间并清理约 70 行无效 UI 死代码。
+- **既有核心能力（v2.5.1 / v2.5.0 / v2.4.0 基线）**：自适应 `RtpJitterBuffer`（`80~220ms`）与平滑追帧/PLC、路径自适应用户态 SIP/TCP MSS 与事务恢复、日志抽屉流畅滚动与浮层手势修复；A1 紧凑 3-Tab 悬浮底栏与烟熏玻璃日志抽屉、顶栏三态单胶囊与失败提示闭环、配置页在线锁定与多 IMSI PLMN 切换、完整 USIM/ISIM AID 发现与 Shizuku 一键读取、USB OTG CCID 读卡器直连与 USAT 切号、SOCKS5 UDP 代理与远端域名直传（`ATYP=0x03`）。
 
 ## 快速启用
 
