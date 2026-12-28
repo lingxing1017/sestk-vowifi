@@ -4,7 +4,7 @@ package com.furwolf.openvowifi.service
 internal class ReconnectBudget {
     data class Retry(val delayMs: Long, val number: Int, val limit: Int)
 
-    private val delaysMs = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L)
+    private val delaysMs = longArrayOf(5_000L, 15_000L, 30_000L, 60_000L)
     private var used = 0
     private var onlineSinceMs: Long? = null
 
@@ -20,7 +20,7 @@ internal class ReconnectBudget {
     }
 
     fun disconnected(nowMs: Long): Retry? {
-        if (onlineSinceMs?.let { nowMs - it >= 60_000L } == true) used = 0
+        if (onlineSinceMs?.let { nowMs - it >= 300_000L } == true) used = 0
         onlineSinceMs = null
         val delay = delaysMs.getOrNull(used) ?: return null
         used++
