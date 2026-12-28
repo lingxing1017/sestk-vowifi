@@ -165,7 +165,11 @@ class EspTunnel(
             }, "EspTunnel-NAT-KA").apply { isDaemon = true }
             if (state.get() == State.RUNNING) keepaliveThread?.start()
         }
-        Thread(::receiveLoop, "EspTunnel-RX").apply { isDaemon = true; start() }
+        Thread(::receiveLoop, "EspTunnel-RX").apply {
+            isDaemon = true
+            priority = (Thread.NORM_PRIORITY + 2).coerceAtMost(Thread.MAX_PRIORITY)
+            start()
+        }
     }
 
     private fun receiveLoop() {
