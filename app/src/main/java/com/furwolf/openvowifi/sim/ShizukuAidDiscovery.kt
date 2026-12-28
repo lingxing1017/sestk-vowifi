@@ -15,6 +15,7 @@ object ShizukuAidDiscovery {
 
     const val REQUEST_CODE_PERMISSION = 4091
     private const val MAX_DUMP_BYTES = 4 * 1024 * 1024
+    private const val COMMAND_TIMEOUT_MS = 10_000L
 
     sealed class Status {
         data object NotRunning : Status()
@@ -87,13 +88,50 @@ object ShizukuAidDiscovery {
         val remote: IRemoteProcess = service.newProcess(cmd, null, null)
             ?: throw IllegalStateException("Shizuku newProcess 返回 null")
         try {
-            val stdoutBytes = readBounded(remote.inputStream)
-            runCatching { remote.errorStream?.close() }
             runCatching { remote.outputStream?.close() }
-            runCatching { remote.waitFor() }
+            val stderrDrainer = Thread({
+                runCatching { drainAndClose(remote.errorStream) }
+            }, "Shizuku-Stderr").apply { isDaemon = true; start() }
+
+            var stdoutBytes = ByteArray(0)
+            var stdoutError: Throwable? = null
+            val stdoutReader = Thread({
+                try {
+                    stdoutBytes = readBounded(remote.inputStream)
+                } catch (t: Throwable) {
+                    stdoutError = t
+                }
+            }, "Shizuku-Stdout").apply { isDaemon = true; start() }
+
+            stdoutReader.join(COMMAND_TIMEOUT_MS)
+            if (stdoutReader.isAlive) {
+                runCatching { remote.destroy() }
+                runCatching { stdoutReader.join(500L) }
+                throw IllegalStateException("Shizuku 命令执行超时 (${COMMAND_TIMEOUT_MS / 1000}s)")
+            }
+            stdoutError?.let { throw it }
+
+            val waiter = Thread({
+                runCatching { remote.waitFor() }
+            }, "Shizuku-Wait").apply { isDaemon = true; start() }
+            waiter.join(1_000L)
+            if (waiter.isAlive) {
+                runCatching { remote.destroy() }
+            }
+            runCatching { stderrDrainer.join(200L) }
             return stdoutBytes.toString(Charsets.UTF_8)
         } finally {
             runCatching { remote.destroy() }
+        }
+    }
+
+    private fun drainAndClose(pfd: ParcelFileDescriptor?) {
+        if (pfd == null) return
+        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+            val buf = ByteArray(4 * 1024)
+            while (input.read(buf) > 0) {
+                // 排空 stderr，避免子进程阻塞在管道写缓冲
+            }
         }
     }
 
