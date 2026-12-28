@@ -46,11 +46,17 @@ internal class RtpJitterBuffer(
         val arrivalMs: Long
     )
 
+    enum class PollStatus {
+        INITIAL_PRIMING,
+        REPRIMING_IDLE,
+        PACKET,
+        LOSS,
+        UNDERRUN
+    }
+
     data class PollResult(
-        val packet: RtpPacket?,
-        val isPrimingOrIdle: Boolean,
-        val isLoss: Boolean,
-        val isUnderrun: Boolean = false,
+        val status: PollStatus,
+        val packet: RtpPacket? = null,
         val trimmedBeforePacket: Boolean = false
     )
 
@@ -65,9 +71,7 @@ internal class RtpJitterBuffer(
         val peakBufferPackets: Int,
         val peakTargetPackets: Int,
         val currentTargetPackets: Int
-    ) {
-        val totalPlcCount: Int get() = packetLossCount + underrunPlcCount
-    }
+    )
 
     private val lock = Any()
     private val map = TreeMap<Int, RtpPacket>()
@@ -109,35 +113,6 @@ internal class RtpJitterBuffer(
         require(maxCapacityPackets >= maxTargetPackets + 2) { "maxCapacityPackets must exceed maxTargetPackets + 1" }
     }
 
-    fun clear() {
-        synchronized(lock) {
-            map.clear()
-            initialized = false
-            primed = false
-            hasEverPrimed = false
-            maxSeenExtSeq = Int.MIN_VALUE
-            lastArrivalExtSeq = Int.MIN_VALUE
-            lastArrivalMs = 0L
-            jitterMs = 0.0
-            targetPackets = minTargetPackets
-            targetBeforeUnderrunStreak = minTargetPackets
-            peakTargetBeforeUnderrunStreak = minTargetPackets
-            consecutiveUnderruns = 0
-            enteredDtxIdle = false
-            stablePlayCount = 0
-            ticksSinceLastTrim = ACTIVE_TRIM_INTERVAL_TICKS
-            rxCount = 0
-            reorderedCount = 0
-            packetLossCount = 0
-            underrunPlcCount = 0
-            lateDropCount = 0
-            smoothCatchupDropCount = 0
-            overflowDropCount = 0
-            peakBufferPackets = 0
-            peakTargetPackets = minTargetPackets
-        }
-    }
-
     fun snapshotStats(): StatsSnapshot = synchronized(lock) {
         StatsSnapshot(
             rxCount = rxCount,
@@ -152,8 +127,6 @@ internal class RtpJitterBuffer(
             currentTargetPackets = targetPackets
         )
     }
-
-    fun hasStartedPlayout(): Boolean = synchronized(lock) { hasEverPrimed }
 
     fun push(pkt: RtpPacket) {
         synchronized(lock) {
@@ -175,12 +148,12 @@ internal class RtpJitterBuffer(
                 return
             }
 
-            if (enteredDtxIdle && pkt.marker) {
-                // DTX 静音段结束后带 Marker 恢复：回退静音期间因等待触发的目标抬升
-                targetPackets = minOf(targetPackets, targetBeforeUnderrunStreak).coerceAtLeast(minTargetPackets)
-                peakTargetPackets = minOf(peakTargetPackets, peakTargetBeforeUnderrunStreak).coerceAtLeast(targetPackets)
-                enteredDtxIdle = false
-            } else if (enteredDtxIdle) {
+            if (enteredDtxIdle) {
+                if (pkt.marker) {
+                    // DTX 静音段结束后带 Marker 恢复：回退静音期间因等待触发的目标抬升
+                    targetPackets = minOf(targetPackets, targetBeforeUnderrunStreak).coerceAtLeast(minTargetPackets)
+                    peakTargetPackets = minOf(peakTargetPackets, peakTargetBeforeUnderrunStreak).coerceAtLeast(targetPackets)
+                }
                 enteredDtxIdle = false
             }
 
@@ -218,7 +191,7 @@ internal class RtpJitterBuffer(
     fun pollForPlayout(nowMs: Long): PollResult {
         synchronized(lock) {
             if (!initialized) {
-                return PollResult(null, isPrimingOrIdle = true, isLoss = false)
+                return PollResult(status = PollStatus.INITIAL_PRIMING)
             }
 
             if (!primed) {
@@ -231,7 +204,8 @@ internal class RtpJitterBuffer(
                     nextPlayExtSeq = map.firstKey()
                     consecutiveUnderruns = 0
                 } else {
-                    return PollResult(null, isPrimingOrIdle = true, isLoss = false)
+                    val idleStatus = if (hasEverPrimed) PollStatus.REPRIMING_IDLE else PollStatus.INITIAL_PRIMING
+                    return PollResult(status = idleStatus)
                 }
             }
 
@@ -255,7 +229,7 @@ internal class RtpJitterBuffer(
                     firstArrivalMs = 0L
                     enteredDtxIdle = true
                 }
-                return PollResult(null, isPrimingOrIdle = false, isLoss = false, isUnderrun = true)
+                return PollResult(status = PollStatus.UNDERRUN)
             }
 
             consecutiveUnderruns = 0
@@ -269,10 +243,8 @@ internal class RtpJitterBuffer(
                 nextPlayExtSeq++
                 onHealthyPlayoutLocked()
                 return PollResult(
+                    status = PollStatus.PACKET,
                     packet = exact,
-                    isPrimingOrIdle = false,
-                    isLoss = false,
-                    isUnderrun = false,
                     trimmedBeforePacket = trimmed
                 )
             }
@@ -282,10 +254,8 @@ internal class RtpJitterBuffer(
             if (earliestKey < nextPlayExtSeq) {
                 val older = map.remove(earliestKey)
                 return PollResult(
+                    status = PollStatus.PACKET,
                     packet = older,
-                    isPrimingOrIdle = false,
-                    isLoss = false,
-                    isUnderrun = false,
                     trimmedBeforePacket = trimmed
                 )
             }
@@ -298,10 +268,8 @@ internal class RtpJitterBuffer(
                 val pkt = map.remove(earliestKey)
                 nextPlayExtSeq = earliestKey + 1
                 return PollResult(
+                    status = PollStatus.PACKET,
                     packet = pkt,
-                    isPrimingOrIdle = false,
-                    isLoss = false,
-                    isUnderrun = false,
                     trimmedBeforePacket = trimmed
                 )
             }
@@ -313,10 +281,8 @@ internal class RtpJitterBuffer(
                 val pkt = map.remove(earliestKey)
                 nextPlayExtSeq = earliestKey + 1
                 return PollResult(
+                    status = PollStatus.PACKET,
                     packet = pkt,
-                    isPrimingOrIdle = false,
-                    isLoss = false,
-                    isUnderrun = false,
                     trimmedBeforePacket = true
                 )
             }
@@ -326,10 +292,7 @@ internal class RtpJitterBuffer(
             packetLossCount++
             stablePlayCount = 0
             return PollResult(
-                packet = null,
-                isPrimingOrIdle = false,
-                isLoss = true,
-                isUnderrun = false,
+                status = PollStatus.LOSS,
                 trimmedBeforePacket = trimmed
             )
         }
@@ -352,17 +315,13 @@ internal class RtpJitterBuffer(
             return false
         }
 
+        val candidateKey = if (map.containsKey(nextPlayExtSeq)) nextPlayExtSeq else earliestKey
+
         // 1) 优先在静音/低能量帧裁剪 1 帧（几乎无听感痕迹）
         if (map.size > targetPackets + 1 && ticksSinceLastTrim >= QUIET_TRIM_INTERVAL_TICKS) {
-            val candidateKey = if (map.containsKey(nextPlayExtSeq)) nextPlayExtSeq else earliestKey
             val candidate = map[candidateKey]
             if (candidate != null && isQuietPayload(candidate.payload)) {
-                map.remove(candidateKey)
-                if (nextPlayExtSeq <= candidateKey) {
-                    nextPlayExtSeq = candidateKey + 1
-                }
-                smoothCatchupDropCount++
-                ticksSinceLastTrim = 0
+                dropOneForSmoothCatchupLocked(candidateKey)
                 return true
             }
         }
@@ -376,19 +335,24 @@ internal class RtpJitterBuffer(
                 ACTIVE_TRIM_INTERVAL_TICKS
             }
             if (ticksSinceLastTrim >= interval) {
-                val dropKey = if (map.containsKey(nextPlayExtSeq)) nextPlayExtSeq else earliestKey
-                map.remove(dropKey)
-                if (nextPlayExtSeq <= dropKey) {
-                    nextPlayExtSeq = dropKey + 1
-                }
-                smoothCatchupDropCount++
-                ticksSinceLastTrim = 0
+                dropOneForSmoothCatchupLocked(candidateKey)
                 return true
             }
         }
 
         return false
     }
+
+    private fun dropOneForSmoothCatchupLocked(key: Int) {
+        map.remove(key)
+        if (nextPlayExtSeq <= key) {
+            nextPlayExtSeq = key + 1
+        }
+        smoothCatchupDropCount++
+        ticksSinceLastTrim = 0
+    }
+
+    private fun jitterTargetPacketsLocked(): Int = ceil((jitterMs * 2.0) / FRAME_MS).toInt() + 1
 
     private fun updateJitterEstimateLocked(extSeq: Int, pkt: RtpPacket) {
         if (lastArrivalExtSeq != Int.MIN_VALUE && !pkt.marker) {
@@ -400,7 +364,7 @@ internal class RtpJitterBuffer(
                 val alpha = if (transitJitter > jitterMs) 0.25 else 0.04
                 jitterMs += (transitJitter - jitterMs) * alpha
 
-                val jitterTarget = ceil((jitterMs * 2.0) / FRAME_MS).toInt() + 1
+                val jitterTarget = jitterTargetPacketsLocked()
                 if (jitterTarget > targetPackets) {
                     raiseTargetLocked(jitterTarget)
                 }
@@ -415,8 +379,7 @@ internal class RtpJitterBuffer(
     private fun onHealthyPlayoutLocked() {
         stablePlayCount++
         if (targetPackets > minTargetPackets && stablePlayCount >= stableDecayTicks) {
-            val jitterNeeded = ceil((jitterMs * 2.0) / FRAME_MS).toInt() + 1
-            if (jitterNeeded <= targetPackets - 1) {
+            if (jitterTargetPacketsLocked() <= targetPackets - 1) {
                 targetPackets--
             }
             stablePlayCount = 0

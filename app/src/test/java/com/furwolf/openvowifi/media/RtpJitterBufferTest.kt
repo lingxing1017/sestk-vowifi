@@ -32,7 +32,7 @@ class RtpJitterBufferTest {
         for (seq in 0 until 3) {
             jb.push(pkt(seq, now))
             val res = jb.pollForPlayout(now)
-            assertTrue(res.isPrimingOrIdle)
+            assertEquals(RtpJitterBuffer.PollStatus.INITIAL_PRIMING, res.status)
             assertNull(res.packet)
             now += 20L
         }
@@ -41,7 +41,7 @@ class RtpJitterBufferTest {
         jb.push(pkt(3, now))
         val played = mutableListOf<Int>()
         val first = jb.pollForPlayout(now)
-        assertFalse(first.isPrimingOrIdle)
+        assertEquals(RtpJitterBuffer.PollStatus.PACKET, first.status)
         assertEquals(0, first.packet?.seq)
         played.add(first.packet!!.seq)
         now += 20L
@@ -88,7 +88,7 @@ class RtpJitterBufferTest {
         repeat(4) {
             val res = jb.pollForPlayout(now)
             assertNull(res.packet)
-            assertTrue(res.isUnderrun)
+            assertEquals(RtpJitterBuffer.PollStatus.UNDERRUN, res.status)
             now += 20L
         }
 
@@ -189,7 +189,7 @@ class RtpJitterBufferTest {
             now += 20L
         }
         // 触发 1 次欠载抬高 targetPackets 到 5
-        assertTrue(jb.pollForPlayout(now).isUnderrun)
+        assertEquals(RtpJitterBuffer.PollStatus.UNDERRUN, jb.pollForPlayout(now).status)
         assertEquals(5, jb.snapshotStats().currentTargetPackets)
         now += 20L
 
@@ -224,14 +224,12 @@ class RtpJitterBufferTest {
         // 序号 2 与 3 缺失：计为真丢包而非欠载
         val loss1 = jb.pollForPlayout(now)
         assertNull(loss1.packet)
-        assertTrue(loss1.isLoss)
-        assertFalse(loss1.isUnderrun)
+        assertEquals(RtpJitterBuffer.PollStatus.LOSS, loss1.status)
         now += 20L
 
         val loss2 = jb.pollForPlayout(now)
         assertNull(loss2.packet)
-        assertTrue(loss2.isLoss)
-        assertFalse(loss2.isUnderrun)
+        assertEquals(RtpJitterBuffer.PollStatus.LOSS, loss2.status)
         now += 20L
 
         assertEquals(4, jb.pollForPlayout(now).packet?.seq); now += 20L
@@ -245,11 +243,10 @@ class RtpJitterBufferTest {
         // 连续 5 帧队列空进入 DTX 空闲重预缓冲
         repeat(5) {
             val underrun = jb.pollForPlayout(now)
-            assertTrue(underrun.isUnderrun)
+            assertEquals(RtpJitterBuffer.PollStatus.UNDERRUN, underrun.status)
             now += 20L
         }
-        assertTrue(jb.pollForPlayout(now).isPrimingOrIdle)
-        assertTrue(jb.hasStartedPlayout())
+        assertEquals(RtpJitterBuffer.PollStatus.REPRIMING_IDLE, jb.pollForPlayout(now).status)
         now += 200L
 
         // 新语音段带 Marker 恢复（序号跳过静音段到 20）：回退 DTX 抬升且不计真丢包

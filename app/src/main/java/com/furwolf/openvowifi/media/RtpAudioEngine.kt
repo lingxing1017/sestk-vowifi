@@ -401,53 +401,52 @@ class RtpAudioEngine(
                 }
 
                 val poll = activeJitterBuffer.pollForPlayout(monotonicMs())
-                if (poll.isPrimingOrIdle) {
-                    if (activeJitterBuffer.hasStartedPlayout()) {
+                when (poll.status) {
+                    RtpJitterBuffer.PollStatus.INITIAL_PRIMING -> {
+                        // 首包尚未完成预缓冲：短休眠 10ms 轮询，不提前积压静音
+                        nextTickNs = System.nanoTime() + 10_000_000L
+                        continue
+                    }
+                    RtpJitterBuffer.PollStatus.REPRIMING_IDLE -> {
                         // 通话中重预缓冲期间持续喂静音帧，避免 AudioTrack 硬件欠载产生咔哒杂音
                         track.write(silencePcm, 0, silencePcm.size)
                         nextTickNs += frameNs
-                    } else {
-                        // 首包尚未完成预缓冲：短休眠 10ms 轮询，不提前积压静音
-                        nextTickNs = System.nanoTime() + 10_000_000L
+                        continue
                     }
-                    continue
+                    RtpJitterBuffer.PollStatus.LOSS, RtpJitterBuffer.PollStatus.UNDERRUN -> {
+                        // 丢包或欠载/DTX：前 2 帧柔和衰减，第 3 帧线性淡出至 0，之后平滑输出静音
+                        consecutiveMisses++
+                        when {
+                            consecutiveMisses <= 2 -> {
+                                attenuatePcmInPlace(lastGoodPcm)
+                                track.write(lastGoodPcm, 0, lastGoodPcm.size)
+                            }
+                            consecutiveMisses == 3 -> {
+                                fadeOutPcmInPlace(lastGoodPcm)
+                                track.write(lastGoodPcm, 0, lastGoodPcm.size)
+                            }
+                            else -> {
+                                track.write(silencePcm, 0, silencePcm.size)
+                            }
+                        }
+                        nextTickNs += frameNs
+                        continue
+                    }
+                    RtpJitterBuffer.PollStatus.PACKET -> Unit
                 }
 
-                val pkt = poll.packet
-                if (pkt == null) {
-                    // 丢包或欠载/DTX：前 2 帧柔和衰减，第 3 帧线性淡出至 0，之后平滑输出静音
-                    consecutiveMisses++
-                    when {
-                        consecutiveMisses <= 2 -> {
-                            attenuatePcmInPlace(lastGoodPcm)
-                            track.write(lastGoodPcm, 0, lastGoodPcm.size)
-                        }
-                        consecutiveMisses == 3 -> {
-                            fadeOutPcmInPlace(lastGoodPcm)
-                            track.write(lastGoodPcm, 0, lastGoodPcm.size)
-                        }
-                        else -> {
-                            track.write(silencePcm, 0, silencePcm.size)
-                        }
-                    }
-                    nextTickNs += frameNs
-                    continue
-                }
-
+                val pkt = poll.packet ?: continue
                 val needsFadeIn = consecutiveMisses > 0 || poll.trimmedBeforePacket
                 consecutiveMisses = 0
                 var playedFrames = 0
 
                 when (c.type) {
-                    SdpCodec.AudioCodecType.PCMU -> {
-                        val pcm = decodePcmu(pkt.payload)
-                        if (needsFadeIn) applyShortFadeIn(pcm, sampleRate)
-                        track.write(pcm, 0, pcm.size)
-                        if (pcm.size >= frameBytes) lastGoodPcm = pcm.copyOfRange(pcm.size - frameBytes, pcm.size)
-                        playedFrames = maxOf(1, pcm.size / frameBytes)
-                    }
-                    SdpCodec.AudioCodecType.PCMA -> {
-                        val pcm = decodePcma(pkt.payload)
+                    SdpCodec.AudioCodecType.PCMU, SdpCodec.AudioCodecType.PCMA -> {
+                        val pcm = if (c.type == SdpCodec.AudioCodecType.PCMU) {
+                            decodePcmu(pkt.payload)
+                        } else {
+                            decodePcma(pkt.payload)
+                        }
                         if (needsFadeIn) applyShortFadeIn(pcm, sampleRate)
                         track.write(pcm, 0, pcm.size)
                         if (pcm.size >= frameBytes) lastGoodPcm = pcm.copyOfRange(pcm.size - frameBytes, pcm.size)
@@ -515,20 +514,27 @@ class RtpAudioEngine(
         }
     }
 
+    private inline fun transformPcm16Le(
+        pcm16Le: ByteArray,
+        sampleLimit: Int = pcm16Le.size / 2,
+        transform: (idx: Int, sample: Int) -> Int
+    ) {
+        val count = minOf(sampleLimit, pcm16Le.size / 2)
+        for (idx in 0 until count) {
+            val byteOff = idx * 2
+            val lo = pcm16Le[byteOff].toInt() and 0xFF
+            val hi = pcm16Le[byteOff + 1].toInt() shl 8
+            val out = transform(idx, (lo or hi).toShort().toInt())
+            pcm16Le[byteOff] = (out and 0xFF).toByte()
+            pcm16Le[byteOff + 1] = ((out ushr 8) and 0xFF).toByte()
+        }
+    }
+
     /**
      * 轻量 PLC：对上一帧 16-bit LE PCM 做柔和衰减 (x 0.625)，避免丢包瞬间跳零产生咔哒杂音
      */
     private fun attenuatePcmInPlace(pcm16Le: ByteArray) {
-        var i = 0
-        while (i + 1 < pcm16Le.size) {
-            val lo = pcm16Le[i].toInt() and 0xFF
-            val hi = pcm16Le[i + 1].toInt() shl 8
-            val sample = (lo or hi).toShort().toInt()
-            val decayed = (sample * 5) / 8
-            pcm16Le[i] = (decayed and 0xFF).toByte()
-            pcm16Le[i + 1] = ((decayed ushr 8) and 0xFF).toByte()
-            i += 2
-        }
+        transformPcm16Le(pcm16Le) { _, sample -> (sample * 5) / 8 }
     }
 
     /**
@@ -537,15 +543,8 @@ class RtpAudioEngine(
     private fun fadeOutPcmInPlace(pcm16Le: ByteArray) {
         val sampleCount = pcm16Le.size / 2
         if (sampleCount <= 0) return
-        for (idx in 0 until sampleCount) {
-            val byteOff = idx * 2
-            val lo = pcm16Le[byteOff].toInt() and 0xFF
-            val hi = pcm16Le[byteOff + 1].toInt() shl 8
-            val sample = (lo or hi).toShort().toInt()
-            val remain = sampleCount - idx
-            val faded = (sample * 5 * remain) / (8 * sampleCount)
-            pcm16Le[byteOff] = (faded and 0xFF).toByte()
-            pcm16Le[byteOff + 1] = ((faded ushr 8) and 0xFF).toByte()
+        transformPcm16Le(pcm16Le, sampleCount) { idx, sample ->
+            (sample * 5 * (sampleCount - idx)) / (8 * sampleCount)
         }
     }
 
@@ -553,16 +552,10 @@ class RtpAudioEngine(
      * 欠载恢复或平滑追帧后对新帧头部做 2.5ms 短淡入，消除波形相位跳变造成的咔哒感
      */
     private fun applyShortFadeIn(pcm16Le: ByteArray, sampleRate: Int) {
-        val totalSamples = pcm16Le.size / 2
-        val fadeSamples = minOf(totalSamples, maxOf(1, sampleRate / 400))
-        for (idx in 0 until fadeSamples) {
-            val byteOff = idx * 2
-            val lo = pcm16Le[byteOff].toInt() and 0xFF
-            val hi = pcm16Le[byteOff + 1].toInt() shl 8
-            val sample = (lo or hi).toShort().toInt()
-            val scaled = (sample * (idx + 1)) / fadeSamples
-            pcm16Le[byteOff] = (scaled and 0xFF).toByte()
-            pcm16Le[byteOff + 1] = ((scaled ushr 8) and 0xFF).toByte()
+        val fadeSamples = minOf(pcm16Le.size / 2, maxOf(1, sampleRate / 400))
+        if (fadeSamples <= 0) return
+        transformPcm16Le(pcm16Le, fadeSamples) { idx, sample ->
+            (sample * (idx + 1)) / fadeSamples
         }
     }
 
@@ -573,14 +566,12 @@ class RtpAudioEngine(
     private fun isQuietRtpPayload(c: SdpCodec.CodecChoice, payload: ByteArray): Boolean {
         if (payload.isEmpty()) return true
         return when (c.type) {
-            SdpCodec.AudioCodecType.PCMA -> {
+            SdpCodec.AudioCodecType.PCMA, SdpCodec.AudioCodecType.PCMU -> {
+                val isAlaw = c.type == SdpCodec.AudioCodecType.PCMA
                 var sumAbs = 0L
-                for (b in payload) sumAbs += abs(alawToLinear(b))
-                (sumAbs / payload.size) < G711_QUIET_MEAN_ABS_THRESHOLD
-            }
-            SdpCodec.AudioCodecType.PCMU -> {
-                var sumAbs = 0L
-                for (b in payload) sumAbs += abs(ulawToLinear(b))
+                for (b in payload) {
+                    sumAbs += abs(if (isAlaw) alawToLinear(b) else ulawToLinear(b))
+                }
                 (sumAbs / payload.size) < G711_QUIET_MEAN_ABS_THRESHOLD
             }
             SdpCodec.AudioCodecType.AMR_WB, SdpCodec.AudioCodecType.AMR_NB -> {
@@ -911,7 +902,7 @@ class RtpAudioEngine(
                 "迟到丢弃=${stats.lateDropCount}, 平滑追帧=${stats.smoothCatchupDropCount}, " +
                 "溢出丢弃=${stats.overflowDropCount}, 峰值缓冲=${stats.peakBufferPackets}帧/目标${stats.peakTargetPackets}帧)"
         )
-        jitterBuffer.clear()
+        jitterBuffer = RtpJitterBuffer()
         txThread?.interrupt()
         rxThread?.interrupt()
         restoreAudioRouting()
