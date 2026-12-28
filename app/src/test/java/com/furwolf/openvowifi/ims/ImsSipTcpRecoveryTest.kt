@@ -53,6 +53,7 @@ class ImsSipTcpRecoveryTest {
         val rstCount = AtomicInteger(0)
         val dpdCount = AtomicInteger(0)
         val receivedMessages = CopyOnWriteArrayList<ByteArray>()
+        val receivedCallControl = CopyOnWriteArrayList<ByteArray>()
         private val running = AtomicBoolean(true)
         private val outerSeq = AtomicInteger(1)
         private val peerIsnBase = AtomicLong(10_000L)
@@ -157,7 +158,22 @@ class ImsSipTcpRecoveryTest {
                     sendPeerTcp(flags = 0x18, ack = clientSeq, payload = resp)
                     peerSeq = (peerSeq + resp.size) and 0xffffffffL
                 }
+                firstLine.startsWith("BYE ") || firstLine.startsWith("ACK ") || firstLine.startsWith("CANCEL ") -> {
+                    receivedCallControl.add(fullSip)
+                    clientSeq = nextClientSeq
+                    if (!firstLine.startsWith("ACK ")) {
+                        val resp = buildSipReply(headerText, 200, "OK")
+                        sendPeerTcp(flags = 0x18, ack = clientSeq, payload = resp)
+                        peerSeq = (peerSeq + resp.size) and 0xffffffffL
+                    }
+                }
             }
+        }
+
+        fun sendPeerSipText(sipText: String) {
+            val payload = sipText.toByteArray(Charsets.UTF_8)
+            sendPeerTcp(flags = 0x18, ack = clientSeq, payload = payload)
+            peerSeq = (peerSeq + payload.size) and 0xffffffffL
         }
 
         private fun sendPeerTcp(flags: Int, ack: Long, payload: ByteArray = ByteArray(0)) {
@@ -381,6 +397,103 @@ class ImsSipTcpRecoveryTest {
             assertTrue("Expected async DPD probe to trigger recovery", lostLatch.await(3, TimeUnit.SECONDS))
             assertEquals("ePDG 隧道已静默断开", lostReason.get())
             assertTrue(server.dpdCount.get() >= 1)
+        }
+    }
+
+    @Test
+    fun bestEffortCallRequestSendsByeOverActiveTcpEvenAfterClosedFlagSet() {
+        withRegisteredClient(tcpKeepaliveIntervalMs = 60_000L) { client, server, _ ->
+            val closedField = ImsSipClient::class.java.getDeclaredField("closed").apply { isAccessible = true }
+            (closedField.get(client) as AtomicBoolean).set(true)
+
+            val sendCallRequest = ImsSipClient::class.java.declaredMethods.first {
+                it.name == "sendCallRequest" && it.parameterTypes.size == 4
+            }.apply { isAccessible = true }
+
+            val byeBytes = (
+                "BYE sip:+447700900123@ims.mnc020.mcc234.3gppnetwork.org SIP/2.0\r\n" +
+                    "Via: SIP/2.0/TCP 10.0.0.2:31000;branch=z9hG4bKclose1\r\n" +
+                    "From: <sip:me@ims.mnc020.mcc234.3gppnetwork.org>;tag=loc1\r\n" +
+                    "To: <sip:+447700900123@ims.mnc020.mcc234.3gppnetwork.org>;tag=rem1\r\n" +
+                    "Call-ID: close-bye-call@10.0.0.2\r\n" +
+                    "CSeq: 77 BYE\r\n" +
+                    "Content-Length: 0\r\n\r\n"
+                ).toByteArray(Charsets.UTF_8)
+
+            val normalResult = sendCallRequest.invoke(client, byeBytes, null, false, false) as Boolean
+            assertFalse("Normal ensureActiveTcp path should refuse when closed", normalResult)
+
+            val bestEffortResult = sendCallRequest.invoke(client, byeBytes, null, true, false) as Boolean
+            assertTrue("Best-effort close path should send BYE on active TCP", bestEffortResult)
+
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (server.receivedCallControl.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(10L)
+            }
+            assertEquals(1, server.receivedCallControl.size)
+            assertTrue(String(server.receivedCallControl.first(), Charsets.UTF_8).startsWith("BYE "))
+        }
+    }
+
+    @Test
+    fun deferredCallRequestFromRxThreadReconnectsStaleTcpWithoutDeadlock() {
+        withRegisteredClient(
+            ackRegisterBytes = false, // keeps TCP unacked so it turns stale before RX callback
+            tcpStaleUnackedMs = 50L,
+            tcpConnectTimeoutMs = 1_500L,
+            tcpKeepaliveIntervalMs = 60_000L
+        ) { client, server, _ ->
+            Thread.sleep(80L)
+
+            val sendCallRequest = ImsSipClient::class.java.declaredMethods.first {
+                it.name == "sendCallRequest" && it.parameterTypes.size == 4
+            }.apply { isAccessible = true }
+            val tunnelField = ImsSipClient::class.java.getDeclaredField("tunnel").apply { isAccessible = true }
+            val tunnel = tunnelField.get(client) as EspTunnel
+
+            val ackBytes = (
+                "ACK sip:+447700900123@ims.mnc020.mcc234.3gppnetwork.org SIP/2.0\r\n" +
+                    "Via: SIP/2.0/TCP 10.0.0.2:31000;branch=z9hG4bKack1\r\n" +
+                    "From: <sip:me@ims.mnc020.mcc234.3gppnetwork.org>;tag=loc2\r\n" +
+                    "To: <sip:+447700900123@ims.mnc020.mcc234.3gppnetwork.org>;tag=rem2\r\n" +
+                    "Call-ID: rx-ack-call@10.0.0.2\r\n" +
+                    "CSeq: 88 ACK\r\n" +
+                    "Content-Length: 0\r\n\r\n"
+                ).toByteArray(Charsets.UTF_8)
+
+            val rxReturned = java.util.concurrent.CountDownLatch(1)
+            val rxDurationMs = AtomicLong(-1L)
+            val previousCallback = tunnel.onTcpStreamData
+            tunnel.onTcpStreamData = { conn, chunk ->
+                previousCallback?.invoke(conn, chunk)
+                if (rxReturned.count > 0) {
+                    val startNs = System.nanoTime()
+                    assertTrue(sendCallRequest.invoke(client, ackBytes, null, false, true) as Boolean)
+                    rxDurationMs.set(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs))
+                    rxReturned.countDown()
+                }
+            }
+
+            server.sendPeerSipText(
+                "SIP/2.0 180 Ringing\r\n" +
+                    "Via: SIP/2.0/TCP 10.0.0.2:31000;branch=z9hG4bKdummy\r\n" +
+                    "From: <sip:me@ims.mnc020.mcc234.3gppnetwork.org>;tag=loc2\r\n" +
+                    "To: <sip:+447700900123@ims.mnc020.mcc234.3gppnetwork.org>;tag=rem2\r\n" +
+                    "Call-ID: rx-ack-call@10.0.0.2\r\n" +
+                    "CSeq: 88 INVITE\r\n" +
+                    "Content-Length: 0\r\n\r\n"
+            )
+
+            assertTrue("EspTunnel-RX should return immediately without deadlocking", rxReturned.await(1, TimeUnit.SECONDS))
+            assertTrue("RX callback took too long (${rxDurationMs.get()}ms)", rxDurationMs.get() in 0..300)
+
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (server.receivedCallControl.isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(10L)
+            }
+            assertEquals(1, server.receivedCallControl.size)
+            assertTrue(String(server.receivedCallControl.first(), Charsets.UTF_8).startsWith("ACK "))
+            assertEquals(2, server.synCount.get())
         }
     }
 }

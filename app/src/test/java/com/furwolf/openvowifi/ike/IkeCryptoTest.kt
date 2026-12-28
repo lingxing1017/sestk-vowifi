@@ -255,4 +255,30 @@ class IkeCryptoTest {
         assertEquals(16, icv.size)
         assertArrayEquals(hmacSha256(key, data).copyOfRange(0, 16), icv)
     }
+
+    @Test
+    fun `DH computeSharedSecret rejects malformed peer key sizes`() {
+        val ecp = IkeCrypto.generateDhKeyPair(IkeCrypto.DH_GROUP_19)
+        assertThrowsIllegalArgument { ecp.computeSharedSecret(ByteArray(31)) }
+        assertThrowsIllegalArgument { ecp.computeSharedSecret(ByteArray(65)) }
+
+        val modp = IkeCrypto.generateDhKeyPair(IkeCrypto.DH_GROUP_2)
+        assertThrowsIllegalArgument { modp.computeSharedSecret(ByteArray(0)) }
+    }
+
+    @Test
+    fun `decryptSkOrSkfPayload rejects truncated AEAD packet`() {
+        val keys = fixedKeys(gcmSuite())
+        val truncated = ByteArray(32 + 8 + 15) // 1 byte short of IV(8) + GCM tag(16)
+        assertThrowsIllegalArgument { IkeCrypto.decryptSkOrSkfPayload(keys, truncated, 32) }
+    }
+
+    private fun assertThrowsIllegalArgument(block: () -> Unit) {
+        try {
+            block()
+            throw AssertionError("Expected IllegalArgumentException")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
 }
