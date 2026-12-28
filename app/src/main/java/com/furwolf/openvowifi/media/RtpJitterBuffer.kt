@@ -198,9 +198,6 @@ internal class RtpJitterBuffer(
             }
 
             map[extSeq] = pkt
-            if (map.size > peakBufferPackets) {
-                peakBufferPackets = map.size
-            }
 
             // 仅在极端积压超过绝对上限时硬丢最旧帧；常规偏高水位交由 pollForPlayout 平滑追帧
             while (map.size > maxCapacityPackets) {
@@ -210,6 +207,10 @@ internal class RtpJitterBuffer(
                 if (nextPlayExtSeq <= firstKey) {
                     nextPlayExtSeq = firstKey + 1
                 }
+            }
+
+            if (map.size > peakBufferPackets) {
+                peakBufferPackets = map.size
             }
         }
     }
