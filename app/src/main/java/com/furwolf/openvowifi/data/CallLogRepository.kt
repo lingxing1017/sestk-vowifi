@@ -18,16 +18,27 @@ data class CallLogEntity(
 /**
  * 原生 SQLite 本地通话记录仓库（独立于短信仓库，零第三方依赖）
  */
-class CallLogRepository(context: Context) : SQLiteOpenHelper(
+class CallLogRepository private constructor(context: Context) : SQLiteOpenHelper(
     context.applicationContext,
     DB_NAME,
     null,
     DB_VERSION
 ) {
+    init {
+        setWriteAheadLoggingEnabled(true)
+    }
+
     companion object {
         private const val DB_NAME = "vowifi_calls.db"
         private const val DB_VERSION = 1
         private const val TABLE_CALL_LOGS = "call_logs"
+
+        @Volatile private var instance: CallLogRepository? = null
+
+        fun getInstance(context: Context): CallLogRepository =
+            instance ?: synchronized(this) {
+                instance ?: CallLogRepository(context.applicationContext).also { instance = it }
+            }
 
         const val STATUS_CONNECTED = "CONNECTED"
         const val STATUS_MISSED = "MISSED"

@@ -193,6 +193,9 @@ class VoWiFiForegroundService : Service() {
     private val connectionIo = Executors.newSingleThreadExecutor { task ->
         Thread(task, "SESTK-Connection").apply { isDaemon = true }
     }
+    private val dbIo = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "SESTK-DbIo").apply { isDaemon = true }
+    }
     private val retryBudget = ReconnectBudget()
     @Volatile private var connectionEpoch = 0L
     @Volatile private var wantsOnline = false
@@ -231,8 +234,14 @@ class VoWiFiForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        repo = SmsRepository(this)
-        callLogRepo = CallLogRepository(this)
+        repo = SmsRepository.getInstance(this)
+        callLogRepo = CallLogRepository.getInstance(this)
+        dbIo.execute {
+            runCatching {
+                repo.getTotalUnreadCount()
+                if (wantsOnline) mainHandler.post { refreshForegroundNotification() }
+            }
+        }
         notifManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureNotificationChannels()
         observeDefaultNetwork()
@@ -303,6 +312,7 @@ class VoWiFiForegroundService : Service() {
         }
         scheduler.shutdownNow()
         connectionIo.shutdown()
+        dbIo.shutdown()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -315,17 +325,20 @@ class VoWiFiForegroundService : Service() {
         }
 
         val normalizedPeer = SmsRepository.normalizePeer(destNumber)
-        val msgId = repo.insertOutgoing(normalizedPeer, text)
-        notifySmsChanged()
 
         Thread({
             val wl = acquireShortWakeLock("VoWiFiSendSms", 15_000L)
+            var msgId = -1L
             try {
+                msgId = repo.insertOutgoing(normalizedPeer, text)
+                notifySmsChanged()
                 val cfg = repo.loadConfig()
                 val smsc = smscOverride.trim().ifEmpty { cfg.smscOverride }.ifEmpty { currentLearnedSmsc ?: "" }
                 val res = sip.sendSms(normalizedPeer, text, smsc)
-                repo.updateOutgoingSubmitted(msgId, res.lastRpMr, res.accepted)
-                notifySmsChanged()
+                if (msgId >= 0L) {
+                    repo.updateOutgoingSubmitted(msgId, res.lastRpMr, res.accepted)
+                    notifySmsChanged()
+                }
                 if (!res.accepted && res.error.isNotBlank()) {
                     mainHandler.post {
                         Toast.makeText(applicationContext, "发送失败: ${res.error}", Toast.LENGTH_LONG).show()
@@ -333,12 +346,14 @@ class VoWiFiForegroundService : Service() {
                 }
             } catch (e: Throwable) {
                 appendGlobalLog("❌ 发送短信异常: ${e.message}")
-                repo.updateOutgoingSubmitted(msgId, -1, false)
-                notifySmsChanged()
+                if (msgId >= 0L) {
+                    repo.updateOutgoingSubmitted(msgId, -1, false)
+                    notifySmsChanged()
+                }
             } finally {
                 releaseWakeLock(wl)
             }
-        }, "VoWiFi-SendSms").start()
+        }, "VoWiFi-SendSms").apply { isDaemon = true; start() }
     }
 
     fun placeCall(destNumber: String) {
@@ -778,7 +793,7 @@ class VoWiFiForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val unread = repo.getTotalUnreadCount()
+        val unread = repo.getCachedUnreadCount()
         val primaryStatus = if (currentState == ConnState.ONLINE && currentPhoneLabel.isNotBlank()) {
             currentPhoneLabel
         } else {
@@ -1017,17 +1032,25 @@ class VoWiFiForegroundService : Service() {
                 else CallLogRepository.STATUS_FAILED
             }
         }
+        val recordTimestampMs = if (createdAt > 0L) createdAt else endMs
+        val writeTask = Runnable {
+            try {
+                callLogRepo.insertCallLog(
+                    rawPeer = snap.peerDisplay,
+                    isOutgoing = snap.isOutgoing,
+                    status = status,
+                    durationSec = durationSec,
+                    reason = reason,
+                    timestampMs = recordTimestampMs
+                )
+                notifyCallLogsChanged()
+            } catch (_: Throwable) {
+            }
+        }
         try {
-            callLogRepo.insertCallLog(
-                rawPeer = snap.peerDisplay,
-                isOutgoing = snap.isOutgoing,
-                status = status,
-                durationSec = durationSec,
-                reason = reason,
-                timestampMs = if (createdAt > 0L) createdAt else endMs
-            )
-            notifyCallLogsChanged()
-        } catch (_: Throwable) {
+            dbIo.execute(writeTask)
+        } catch (_: RejectedExecutionException) {
+            Thread(writeTask, "SESTK-CallLog").apply { isDaemon = true; start() }
         }
     }
 

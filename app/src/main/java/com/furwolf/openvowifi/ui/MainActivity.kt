@@ -446,8 +446,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        repo = SmsRepository(this)
-        callLogRepo = CallLogRepository(this)
+        repo = SmsRepository.getInstance(this)
+        callLogRepo = CallLogRepository.getInstance(this)
         uiState = uiState.copy(config = repo.loadConfig())
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         registerUsbReceivers()

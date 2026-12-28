@@ -60,18 +60,30 @@ data class VoWiFiConfig(
 /**
  * 原生 SQLite 本地短信数据库 + SharedPreferences 参数持久化（零第三方依赖）
  */
-class SmsRepository(context: Context) : SQLiteOpenHelper(
+class SmsRepository private constructor(context: Context) : SQLiteOpenHelper(
     context.applicationContext,
     DB_NAME,
     null,
     DB_VERSION
 ) {
     private val prefs = context.applicationContext.getSharedPreferences("vowifi_sms_prefs", Context.MODE_PRIVATE)
+    @Volatile private var cachedUnreadCount: Int = 0
+
+    init {
+        setWriteAheadLoggingEnabled(true)
+    }
 
     companion object {
         private const val DB_NAME = "vowifi_sms.db"
         private const val DB_VERSION = 1
         private const val TABLE_SMS = "sms_messages"
+
+        @Volatile private var instance: SmsRepository? = null
+
+        fun getInstance(context: Context): SmsRepository =
+            instance ?: synchronized(this) {
+                instance ?: SmsRepository(context.applicationContext).also { instance = it }
+            }
 
         const val STATUS_RECEIVED = "RECEIVED"
         const val STATUS_SENDING = "SENDING"
@@ -125,7 +137,9 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
             put("rp_mr", -1)
             put("is_read", 0)
         }
-        return writableDatabase.insert(TABLE_SMS, null, cv)
+        val rowId = writableDatabase.insert(TABLE_SMS, null, cv)
+        if (rowId >= 0L) refreshUnreadCacheLocked()
+        return rowId
     }
 
     @Synchronized
@@ -240,19 +254,27 @@ class SmsRepository(context: Context) : SQLiteOpenHelper(
         val peer = normalizePeer(rawPeer)
         val cv = ContentValues().apply { put("is_read", 1) }
         writableDatabase.update(TABLE_SMS, cv, "peer = ? AND is_read = 0", arrayOf(peer))
+        refreshUnreadCacheLocked()
     }
 
+    fun getCachedUnreadCount(): Int = cachedUnreadCount
+
     @Synchronized
-    fun getTotalUnreadCount(): Int {
-        readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_SMS WHERE is_read = 0", null).use { c ->
-            return if (c.moveToFirst()) c.getInt(0) else 0
-        }
-    }
+    fun getTotalUnreadCount(): Int = refreshUnreadCacheLocked()
 
     @Synchronized
     fun deleteConversation(rawPeer: String) {
         val peer = normalizePeer(rawPeer)
         writableDatabase.delete(TABLE_SMS, "peer = ?", arrayOf(peer))
+        refreshUnreadCacheLocked()
+    }
+
+    private fun refreshUnreadCacheLocked(): Int {
+        val count = readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_SMS WHERE is_read = 0", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+        cachedUnreadCount = count
+        return count
     }
 
     fun loadConfig(): VoWiFiConfig = VoWiFiConfig(
