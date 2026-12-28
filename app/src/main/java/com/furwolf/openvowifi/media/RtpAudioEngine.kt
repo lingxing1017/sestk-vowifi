@@ -16,9 +16,9 @@ import android.media.MediaRecorder
 import android.os.Process
 import java.io.Closeable
 import java.net.InetAddress
-import java.util.TreeMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 /**
  * 纯 Kotlin 零 NDK 实时 RTP 语音引擎
@@ -40,216 +40,8 @@ class RtpAudioEngine(
         // 3GPP TS 26.101 AMR-NB 各 FT 模式的语音载荷比特数
         private val AMR_NB_BITS = intArrayOf(95, 103, 118, 134, 148, 159, 204, 244, 39, 0, 0, 0, 0, 0, 0, 0)
 
-        // Jitter Buffer 参数（针对跨国 UDP 抖动优化）
-        private const val JB_PRIME_PACKETS = 4       // 预缓冲 4 帧 (80ms) 再开播，吸收跨国抖动
-        private const val JB_PRIME_MAX_WAIT_MS = 90L // 最多等 90ms 即开播，防止 DTX 单包卡顿
-        private const val JB_MAX_PACKETS = 10        // 最大缓冲 10 帧 (200ms)，超出自动追帧防延迟累积
-        private const val JB_TARGET_AFTER_DROP = 4   // 溢出追帧后保留 4 帧
-
-        private fun seqDiff(a: Int, b: Int): Int = ((a - b) shl 16) shr 16
-    }
-
-    private data class RtpPacket(
-        val seq: Int,
-        val ssrc: Int,
-        val marker: Boolean,
-        val payload: ByteArray,
-        val arrivalMs: Long
-    )
-
-    /**
-     * 轻量级 RTP 抖动缓冲：按 16-bit 序号有序缓存、自动处理 SSRC 切换/重排/溢出追帧
-     */
-    private class RtpJitterBuffer {
-        private val lock = Object()
-        // 使用相对基准序号展开的连续 Int 键，保证跨 65535 -> 0 回绕时 TreeMap 排序依然严格正确
-        private val map = TreeMap<Int, RtpPacket>()
-        private var initialized = false
-        private var primed = false
-        private var currentSsrc = 0
-        private var baseSeq = 0
-        private var nextPlayExtSeq = 0
-        private var firstArrivalMs = 0L
-
-        var rxCount = 0
-        var reorderedCount = 0
-        var plcCount = 0
-        var droppedOverflowCount = 0
-        private var maxSeenExtSeq = Int.MIN_VALUE
-
-        fun clear() {
-            synchronized(lock) {
-                map.clear()
-                initialized = false
-                primed = false
-                maxSeenExtSeq = Int.MIN_VALUE
-                rxCount = 0
-                reorderedCount = 0
-                plcCount = 0
-                droppedOverflowCount = 0
-                lock.notifyAll()
-            }
-        }
-
-        fun push(pkt: RtpPacket) {
-            synchronized(lock) {
-                rxCount++
-                if (!initialized || pkt.ssrc != currentSsrc) {
-                    // 首个包或远端切换 SSRC（例如从 183 彩铃切到 200 OK 接通）
-                    resetLocked(pkt)
-                    return
-                }
-
-                val extSeq = toExtendedSeqLocked(pkt.seq)
-                // 若序号发生大幅跳变（>500，例如远端重启流），重置缓冲
-                if (kotlin.math.abs(extSeq - nextPlayExtSeq) > 500) {
-                    resetLocked(pkt)
-                    return
-                }
-
-                // 丢弃已经播放过期的迟到包
-                if (primed && extSeq < nextPlayExtSeq) {
-                    return
-                }
-
-                if (maxSeenExtSeq != Int.MIN_VALUE && extSeq < maxSeenExtSeq) {
-                    reorderedCount++
-                }
-                if (extSeq > maxSeenExtSeq) {
-                    maxSeenExtSeq = extSeq
-                }
-
-                if (!primed && map.isEmpty()) {
-                    firstArrivalMs = pkt.arrivalMs
-                }
-
-                map[extSeq] = pkt
-
-                // 溢出保护：积压过多时丢弃最旧帧追赶，防止通话延迟越积越大
-                while (map.size > JB_MAX_PACKETS) {
-                    val firstKey = map.firstKey()
-                    map.remove(firstKey)
-                    droppedOverflowCount++
-                    if (nextPlayExtSeq <= firstKey) {
-                        nextPlayExtSeq = firstKey + 1
-                    }
-                }
-                // 追帧到目标水位
-                if (primed && map.size > JB_MAX_PACKETS - 2) {
-                    while (map.size > JB_TARGET_AFTER_DROP) {
-                        val firstKey = map.firstKey()
-                        map.remove(firstKey)
-                        droppedOverflowCount++
-                        nextPlayExtSeq = firstKey + 1
-                    }
-                }
-
-                lock.notifyAll()
-            }
-        }
-
-        /**
-         * 在 20ms 节拍上取出当前应播放的包：
-         * - 若未预缓冲完成，返回 null（等待预缓冲，不计丢包）
-         * - 若已预缓冲完成但当前序号缺失，返回 PollResult(null, isUnderrun = true) 供调用方执行 PLC
-         */
-        data class PollResult(
-            val packet: RtpPacket?,
-            val isPrimingOrIdle: Boolean,
-            val isLoss: Boolean
-        )
-
-        fun pollForPlayout(nowMs: Long): PollResult {
-            synchronized(lock) {
-                if (!initialized) {
-                    return PollResult(null, isPrimingOrIdle = true, isLoss = false)
-                }
-
-                if (!primed) {
-                    val waitedMs = nowMs - firstArrivalMs
-                    if (map.size >= JB_PRIME_PACKETS || (map.isNotEmpty() && waitedMs >= JB_PRIME_MAX_WAIT_MS)) {
-                        primed = true
-                        nextPlayExtSeq = map.firstKey()
-                    } else {
-                        return PollResult(null, isPrimingOrIdle = true, isLoss = false)
-                    }
-                }
-
-                // 精准命中期望序号
-                val exact = map.remove(nextPlayExtSeq)
-                if (exact != null) {
-                    nextPlayExtSeq++
-                    return PollResult(exact, isPrimingOrIdle = false, isLoss = false)
-                }
-
-                // 如果队列为空（对方停顿/DTX 或突发抖动）
-                if (map.isEmpty()) {
-                    plcCount++
-                    return PollResult(null, isPrimingOrIdle = false, isLoss = true)
-                }
-
-                // 队列非空但缺少当前序号：检查队首序号距离
-                val earliestKey = map.firstKey()
-                if (earliestKey < nextPlayExtSeq) {
-                    // 清理比当前更老的残留
-                    val older = map.remove(earliestKey)
-                    return PollResult(older, isPrimingOrIdle = false, isLoss = false)
-                }
-
-                // 队首序号已经领先（例如丢了 1~2 包，或刚才发生了 DTX 静音后重新开口带 Marker）
-                val earliestPkt = map[earliestKey]
-                val gap = earliestKey - nextPlayExtSeq
-                if (gap >= 2 || earliestPkt?.marker == true || map.size >= JB_PRIME_PACKETS) {
-                    // 直接跳到最新可用帧或先补 1 帧 PLC
-                    if (gap > 4 || earliestPkt?.marker == true) {
-                        val pkt = map.remove(earliestKey)
-                        nextPlayExtSeq = earliestKey + 1
-                        return PollResult(pkt, isPrimingOrIdle = false, isLoss = false)
-                    }
-                    nextPlayExtSeq++
-                    plcCount++
-                    return PollResult(null, isPrimingOrIdle = false, isLoss = true)
-                }
-
-                // 仅缺 1 包且缓存较浅：先补 1 帧 PLC，保留 1 次机会等迟到包
-                nextPlayExtSeq++
-                plcCount++
-                return PollResult(null, isPrimingOrIdle = false, isLoss = true)
-            }
-        }
-
-        fun enterIdleForReprime() {
-            synchronized(lock) {
-                if (map.isEmpty()) {
-                    primed = false
-                    firstArrivalMs = 0L
-                }
-            }
-        }
-
-        fun wakeUp() {
-            synchronized(lock) { lock.notifyAll() }
-        }
-
-        private fun resetLocked(firstPkt: RtpPacket) {
-            map.clear()
-            initialized = true
-            primed = false
-            currentSsrc = firstPkt.ssrc
-            baseSeq = firstPkt.seq
-            nextPlayExtSeq = 0
-            maxSeenExtSeq = 0
-            firstArrivalMs = firstPkt.arrivalMs
-            map[0] = firstPkt
-            lock.notifyAll()
-        }
-
-        private fun toExtendedSeqLocked(seq16: Int): Int {
-            // 将 16-bit 回绕序号映射到相对 nextPlayExtSeq 附近的连续整数空间
-            val ref16 = (baseSeq + nextPlayExtSeq) and 0xFFFF
-            val delta = seqDiff(seq16, ref16)
-            return nextPlayExtSeq + delta
-        }
+        // G.711 低能量静音帧判定阈值（约 -43 dBFS，用于优先在静音段平滑追帧）
+        private const val G711_QUIET_MEAN_ABS_THRESHOLD = 240
     }
 
     private val running = AtomicBoolean(false)
@@ -262,7 +54,7 @@ class RtpAudioEngine(
     @Volatile private var onFirstRtpReceived: (() -> Unit)? = null
     private val firstRtpNotified = AtomicBoolean(false)
 
-    private val jitterBuffer = RtpJitterBuffer()
+    @Volatile private var jitterBuffer = RtpJitterBuffer()
     private val rtpSeq = AtomicInteger(IkeCrypto.random.nextInt(30000))
     private val rtpSsrc = IkeCrypto.random.nextInt()
     @Volatile private var rtpTimestamp: Long = (IkeCrypto.random.nextInt(0x1FFFFFFF)).toLong()
@@ -316,7 +108,10 @@ class RtpAudioEngine(
 
         codec = chosenCodec
         firstRtpNotified.set(false)
-        jitterBuffer.clear()
+        val activeJitterBuffer = RtpJitterBuffer(
+            isQuietPayload = { payload -> isQuietRtpPayload(chosenCodec, payload) }
+        )
+        jitterBuffer = activeJitterBuffer
         running.set(true)
 
         configureAudioRouting()
@@ -327,12 +122,12 @@ class RtpAudioEngine(
             if (firstRtpNotified.compareAndSet(false, true)) {
                 onFirstRtpReceived?.invoke()
             }
-            jitterBuffer.push(parsed)
+            activeJitterBuffer.push(parsed)
         }
 
-        log("🔊 启动 RTP 语音引擎 (含 80ms JitterBuffer+PLC): 本地:$localRtpPort <-> ${remoteMediaIp.hostAddress}:$remoteMediaPort | ${chosenCodec.type.displayName}, PT=${chosenCodec.payloadType}, octetAlign=${chosenCodec.octetAlign}, DTMF=${chosenCodec.dtmfPayloadType}")
+        log("🔊 启动 RTP 语音引擎 (自适应 JitterBuffer 80~220ms+PLC): 本地:$localRtpPort <-> ${remoteMediaIp.hostAddress}:$remoteMediaPort | ${chosenCodec.type.displayName}, PT=${chosenCodec.payloadType}, octetAlign=${chosenCodec.octetAlign}, DTMF=${chosenCodec.dtmfPayloadType}")
 
-        rxThread = Thread({ runRxLoop(chosenCodec) }, "Rtp-RX").apply { isDaemon = true; start() }
+        rxThread = Thread({ runRxLoop(chosenCodec, activeJitterBuffer) }, "Rtp-RX").apply { isDaemon = true; start() }
         txThread = Thread({ runTxLoop(chosenCodec) }, "Rtp-TX").apply { isDaemon = true; start() }
     }
 
@@ -532,7 +327,7 @@ class RtpAudioEngine(
     // 下行 RX：Jitter Buffer 20ms 恒定节拍取出 -> 解码 / PLC 补帧 -> AudioTrack 播放
     // =========================================================================
 
-    private fun runRxLoop(c: SdpCodec.CodecChoice) {
+    private fun runRxLoop(c: SdpCodec.CodecChoice, activeJitterBuffer: RtpJitterBuffer) {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         } catch (_: Throwable) {
@@ -603,43 +398,55 @@ class RtpAudioEngine(
                     nextTickNs = nowNs
                 }
 
-                val poll = jitterBuffer.pollForPlayout(System.currentTimeMillis())
+                val poll = activeJitterBuffer.pollForPlayout(System.currentTimeMillis())
                 if (poll.isPrimingOrIdle) {
-                    // 尚未开始或正在等待预缓冲：短休眠 10ms 轮询，不往 AudioTrack 塞数据
-                    nextTickNs = System.nanoTime() + 10_000_000L
+                    if (activeJitterBuffer.hasStartedPlayout()) {
+                        // 通话中重预缓冲期间持续喂静音帧，避免 AudioTrack 硬件欠载产生咔哒杂音
+                        track.write(silencePcm, 0, silencePcm.size)
+                        nextTickNs += frameNs
+                    } else {
+                        // 首包尚未完成预缓冲：短休眠 10ms 轮询，不提前积压静音
+                        nextTickNs = System.nanoTime() + 10_000_000L
+                    }
                     continue
                 }
 
                 val pkt = poll.packet
                 if (pkt == null) {
-                    // 丢包或对方静音停顿 (DTX)：前 3 帧做衰减 PLC 消除咔哒声，之后平滑过渡到静音
+                    // 丢包或欠载/DTX：前 2 帧柔和衰减，第 3 帧线性淡出至 0，之后平滑输出静音
                     consecutiveMisses++
-                    if (consecutiveMisses <= 3) {
-                        attenuatePcmInPlace(lastGoodPcm)
-                        track.write(lastGoodPcm, 0, lastGoodPcm.size)
-                    } else {
-                        track.write(silencePcm, 0, silencePcm.size)
-                        if (consecutiveMisses == 8) {
-                            // 连续静音超过 160ms（大概率是 DTX 静音段），允许下一段说话到来时重新预缓冲
-                            jitterBuffer.enterIdleForReprime()
+                    when {
+                        consecutiveMisses <= 2 -> {
+                            attenuatePcmInPlace(lastGoodPcm)
+                            track.write(lastGoodPcm, 0, lastGoodPcm.size)
+                        }
+                        consecutiveMisses == 3 -> {
+                            fadeOutPcmInPlace(lastGoodPcm)
+                            track.write(lastGoodPcm, 0, lastGoodPcm.size)
+                        }
+                        else -> {
+                            track.write(silencePcm, 0, silencePcm.size)
                         }
                     }
                     nextTickNs += frameNs
                     continue
                 }
 
+                val needsFadeIn = consecutiveMisses > 0 || poll.trimmedBeforePacket
                 consecutiveMisses = 0
                 var playedFrames = 0
 
                 when (c.type) {
                     SdpCodec.AudioCodecType.PCMU -> {
                         val pcm = decodePcmu(pkt.payload)
+                        if (needsFadeIn) applyShortFadeIn(pcm, sampleRate)
                         track.write(pcm, 0, pcm.size)
                         if (pcm.size >= frameBytes) lastGoodPcm = pcm.copyOfRange(pcm.size - frameBytes, pcm.size)
                         playedFrames = maxOf(1, pcm.size / frameBytes)
                     }
                     SdpCodec.AudioCodecType.PCMA -> {
                         val pcm = decodePcma(pkt.payload)
+                        if (needsFadeIn) applyShortFadeIn(pcm, sampleRate)
                         track.write(pcm, 0, pcm.size)
                         if (pcm.size >= frameBytes) lastGoodPcm = pcm.copyOfRange(pcm.size - frameBytes, pcm.size)
                         playedFrames = maxOf(1, pcm.size / frameBytes)
@@ -656,6 +463,7 @@ class RtpAudioEngine(
                             track.write(silencePcm, 0, silencePcm.size)
                             playedFrames = 1
                         } else {
+                            var fadedFirstDecoded = !needsFadeIn
                             for (frame in frames) {
                                 val inIdx = dec.dequeueInputBuffer(5_000)
                                 if (inIdx >= 0) {
@@ -672,6 +480,10 @@ class RtpAudioEngine(
                                         val pcm = ByteArray(info.size)
                                         outBuf.position(info.offset)
                                         outBuf.get(pcm)
+                                        if (!fadedFirstDecoded) {
+                                            applyShortFadeIn(pcm, sampleRate)
+                                            fadedFirstDecoded = true
+                                        }
                                         track.write(pcm, 0, pcm.size)
                                         if (pcm.size >= frameBytes) {
                                             lastGoodPcm = pcm.copyOfRange(pcm.size - frameBytes, pcm.size)
@@ -717,6 +529,71 @@ class RtpAudioEngine(
         }
     }
 
+    /**
+     * PLC 尾帧线性淡出到 0，消除过渡到静音帧时的台阶爆音
+     */
+    private fun fadeOutPcmInPlace(pcm16Le: ByteArray) {
+        val sampleCount = pcm16Le.size / 2
+        if (sampleCount <= 0) return
+        for (idx in 0 until sampleCount) {
+            val byteOff = idx * 2
+            val lo = pcm16Le[byteOff].toInt() and 0xFF
+            val hi = pcm16Le[byteOff + 1].toInt() shl 8
+            val sample = (lo or hi).toShort().toInt()
+            val remain = sampleCount - idx
+            val faded = (sample * 5 * remain) / (8 * sampleCount)
+            pcm16Le[byteOff] = (faded and 0xFF).toByte()
+            pcm16Le[byteOff + 1] = ((faded ushr 8) and 0xFF).toByte()
+        }
+    }
+
+    /**
+     * 欠载恢复或平滑追帧后对新帧头部做 2.5ms 短淡入，消除波形相位跳变造成的咔哒感
+     */
+    private fun applyShortFadeIn(pcm16Le: ByteArray, sampleRate: Int) {
+        val totalSamples = pcm16Le.size / 2
+        val fadeSamples = minOf(totalSamples, maxOf(1, sampleRate / 400))
+        for (idx in 0 until fadeSamples) {
+            val byteOff = idx * 2
+            val lo = pcm16Le[byteOff].toInt() and 0xFF
+            val hi = pcm16Le[byteOff + 1].toInt() shl 8
+            val sample = (lo or hi).toShort().toInt()
+            val scaled = (sample * (idx + 1)) / fadeSamples
+            pcm16Le[byteOff] = (scaled and 0xFF).toByte()
+            pcm16Le[byteOff + 1] = ((scaled ushr 8) and 0xFF).toByte()
+        }
+    }
+
+    /**
+     * 判断 RTP 载荷是否为静音/低能量帧（G.711 低幅值或 AMR SID/NO_DATA），
+     * 供 JitterBuffer 优先在无声段完成平滑追帧。
+     */
+    private fun isQuietRtpPayload(c: SdpCodec.CodecChoice, payload: ByteArray): Boolean {
+        if (payload.isEmpty()) return true
+        return when (c.type) {
+            SdpCodec.AudioCodecType.PCMA -> {
+                var sumAbs = 0L
+                for (b in payload) sumAbs += abs(alawToLinear(b))
+                (sumAbs / payload.size) < G711_QUIET_MEAN_ABS_THRESHOLD
+            }
+            SdpCodec.AudioCodecType.PCMU -> {
+                var sumAbs = 0L
+                for (b in payload) sumAbs += abs(ulawToLinear(b))
+                (sumAbs / payload.size) < G711_QUIET_MEAN_ABS_THRESHOLD
+            }
+            SdpCodec.AudioCodecType.AMR_WB, SdpCodec.AudioCodecType.AMR_NB -> {
+                if (payload.size < 2) return true
+                val ft = if (c.octetAlign) {
+                    (payload[1].toInt() ushr 3) and 0x0F
+                } else {
+                    ((payload[0].toInt() and 0x07) shl 1) or ((payload[1].toInt() ushr 7) and 0x01)
+                }
+                val isWideband = c.type == SdpCodec.AudioCodecType.AMR_WB
+                ft == 15 || (isWideband && ft == 9) || (!isWideband && ft == 8)
+            }
+        }
+    }
+
     private fun sendRtpPacket(
         dstIp: InetAddress,
         dstPort: Int,
@@ -745,7 +622,7 @@ class RtpAudioEngine(
         }
     }
 
-    private fun parseRtpPacket(rtp: ByteArray, expectedPt: Int): RtpPacket? {
+    private fun parseRtpPacket(rtp: ByteArray, expectedPt: Int): RtpJitterBuffer.RtpPacket? {
         if (rtp.size < 12) return null
         if ((rtp[0].toInt() and 0xC0) != 0x80) return null
         val pt = rtp[1].toInt() and 0x7F
@@ -772,7 +649,7 @@ class RtpAudioEngine(
             end -= padLen
         }
         if (offset >= end) return null
-        return RtpPacket(
+        return RtpJitterBuffer.RtpPacket(
             seq = seq,
             ssrc = ssrc,
             marker = marker,
@@ -1025,8 +902,13 @@ class RtpAudioEngine(
     override fun close() {
         if (!running.compareAndSet(true, false)) return
         tunnel.unregisterMediaUdpPort(localRtpPort)
-        log("🔇 RTP 语音引擎已停止 (统计: 收包=${jitterBuffer.rxCount}, 乱序重排=${jitterBuffer.reorderedCount}, 丢包补帧=${jitterBuffer.plcCount}, 溢出追帧=${jitterBuffer.droppedOverflowCount})")
-        jitterBuffer.wakeUp()
+        val stats = jitterBuffer.snapshotStats()
+        log(
+            "🔇 RTP 语音引擎已停止 (统计: 收包=${stats.rxCount}, 乱序=${stats.reorderedCount}, " +
+                "真丢包=${stats.packetLossCount}, 欠载补帧=${stats.underrunPlcCount}, " +
+                "迟到丢弃=${stats.lateDropCount}, 平滑追帧=${stats.smoothCatchupDropCount}, " +
+                "溢出丢弃=${stats.overflowDropCount}, 峰值缓冲=${stats.peakBufferPackets}帧/目标${stats.peakTargetPackets}帧)"
+        )
         jitterBuffer.clear()
         txThread?.interrupt()
         rxThread?.interrupt()
