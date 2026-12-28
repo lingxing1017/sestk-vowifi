@@ -1010,41 +1010,4 @@ private object DockIcons {
             )
         }.build()
     }
-
-    val TerminalOutline: ImageVector by lazy {
-        val rectNodes = PathParser().parsePathString(
-            "M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z"
-        ).toNodes()
-        ImageVector.Builder("TerminalOutline", 24.dp, 24.dp, 24f, 24f).apply {
-            addPath(
-                pathData = rectNodes,
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.9f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            )
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.9f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(8f, 10f); lineTo(10.5f, 12f); lineTo(8f, 14f)
-                moveTo(13f, 14f); lineTo(16f, 14f)
-            }
-        }.build()
-    }
-
-    val TerminalFilled: ImageVector by lazy {
-        val nodes = PathParser().parsePathString(
-            "M6 4a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3H6zm2.6 5.2a1 1 0 0 0-1.2 1.6l1.5 1.2-1.5 1.2a1 1 0 1 0 1.2 1.6l2.5-2a1 1 0 0 0 0-1.6l-2.5-2zM13 13a1 1 0 1 0 0 2h3a1 1 0 1 0 0-2h-3z"
-        ).toNodes()
-        ImageVector.Builder("TerminalFilled", 24.dp, 24.dp, 24f, 24f).apply {
-            addPath(
-                pathData = nodes,
-                pathFillType = PathFillType.EvenOdd,
-                fill = SolidColor(Color.Black)
-            )
-        }.build()
-    }
 }

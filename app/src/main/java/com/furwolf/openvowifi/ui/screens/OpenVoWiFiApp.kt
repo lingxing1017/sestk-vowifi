@@ -190,7 +190,6 @@ interface OpenVoWiFiActions {
     fun onUpdateConfig(config: VoWiFiConfig, showToast: Boolean)
     fun onReadCard()
     fun onRefreshUsbReader()
-    fun onRequestUsbPermission()
     fun onDiscoverAidViaShizuku()
     fun onApplyDiscoveredSlotAids(slot: DiscoveredSlotAids)
     fun onDismissDiscoveredSlotAids()
@@ -427,7 +426,6 @@ fun OpenVoWiFiApp(
                                         onUpdateConfig = actions::onUpdateConfig,
                                         onReadCard = actions::onReadCard,
                                         onRefreshUsbReader = actions::onRefreshUsbReader,
-                                        onRequestUsbPermission = actions::onRequestUsbPermission,
                                         onDiscoverAidViaShizuku = actions::onDiscoverAidViaShizuku,
                                         onApplyDiscoveredSlotAids = actions::onApplyDiscoveredSlotAids,
                                         onDismissDiscoveredSlotAids = actions::onDismissDiscoveredSlotAids,

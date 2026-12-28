@@ -393,23 +393,6 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             refreshUsbReaderStatus()
         }
 
-        override fun onRequestUsbPermission() {
-            val readers = UsbCcidDeviceDetector.findReaders(this@MainActivity)
-            if (readers.isEmpty()) {
-                refreshUsbReaderStatus()
-                Toast.makeText(this@MainActivity, "未检测到 USB CCID 读卡器，请先开启手机 OTG 并插好读卡器", Toast.LENGTH_LONG).show()
-                return
-            }
-            val reader = readers.first()
-            if (reader.hasPermission) {
-                refreshUsbReaderStatus()
-                Toast.makeText(this@MainActivity, "${reader.displayName} 已授权", Toast.LENGTH_SHORT).show()
-            } else {
-                pendingUsbAction = null
-                UsbCcidDeviceDetector.requestPermission(this@MainActivity, reader.device)
-            }
-        }
-
         override fun onDiscoverAidViaShizuku() {
             requestShizukuAidDiscovery()
         }
@@ -728,10 +711,6 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             totalUnread = repo.getTotalUnreadCount(),
             learnedSmsc = VoWiFiForegroundService.currentLearnedSmsc
         )
-    }
-
-    private fun refreshLogs() {
-        uiState = uiState.copy(logLines = VoWiFiForegroundService.getLogLinesSnapshot())
     }
 
     private fun refreshPermissions() {

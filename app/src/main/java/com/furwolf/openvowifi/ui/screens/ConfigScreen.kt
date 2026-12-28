@@ -101,7 +101,6 @@ fun ConfigScreen(
     onUpdateConfig: (VoWiFiConfig, Boolean) -> Unit,
     onReadCard: () -> Unit,
     onRefreshUsbReader: () -> Unit,
-    onRequestUsbPermission: () -> Unit,
     onDiscoverAidViaShizuku: () -> Unit,
     onApplyDiscoveredSlotAids: (DiscoveredSlotAids) -> Unit,
     onDismissDiscoveredSlotAids: () -> Unit,
@@ -155,10 +154,6 @@ fun ConfigScreen(
         onUpdateConfig(value, false)
         if (flashSaved) autoSaveTick++
     }
-
-    // 保留 onRequestUsbPermission 引用避免未使用参数警告；USB 授权流程由「读取 USB 卡」直接触发系统原生弹窗
-    @Suppress("UNUSED_EXPRESSION")
-    onRequestUsbPermission
 
     Box(
         modifier = Modifier
@@ -1000,9 +995,7 @@ private fun UnifiedSimInfoBox(
                 }
             }
             !usbAuthorized -> {
-                val cleanStatus = usbStatusText
-                    .removePrefix("🔌 ")
-                    .replace("点击「授权 USB 访问」后即可使用", "点击下方「读取 USB 卡」将拉起系统 USB 授权")
+                val cleanStatus = usbStatusText.removePrefix("🔌 ")
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                     verticalAlignment = Alignment.Top

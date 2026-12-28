@@ -57,10 +57,7 @@ internal data class InstalledAppInfo(
     val versionName: String?,
     val versionCode: Long?,
     val signingFingerprints: List<String>
-) {
-    val versionLabel: String
-        get() = versionCode?.let { "版本 ${versionName ?: "未命名"} · 构建 $it" } ?: "版本信息未读取到"
-}
+)
 
 @Composable
 internal fun rememberInstalledAppInfo(): InstalledAppInfo {
