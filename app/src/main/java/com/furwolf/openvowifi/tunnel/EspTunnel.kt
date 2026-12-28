@@ -288,6 +288,8 @@ class EspTunnel(
         @Volatile var resetOrClosed = false
         val initialLocalSeq: Long = (IkeCrypto.random.nextInt(0x3FFFFFFF) + 0x10000).toLong()
         var localSeq: Long = initialLocalSeq
+        @Volatile var lastPeerAck: Long = initialLocalSeq
+        @Volatile private var firstUnackedAtNanos: Long = 0L
         var remoteInitialSeq: Long = 0L
         var remoteSeq: Long = 0L
         @Volatile var synAckAcknowledged = !isServerAccepted
@@ -347,6 +349,9 @@ class EspTunnel(
                         transportBytes = tcp,
                         useInnerIpsec = useInnerIpsec
                     )
+                    if (lastPeerAck == localSeq) {
+                        firstUnackedAtNanos = System.nanoTime()
+                    }
                     localSeq = (localSeq + chunkLen) and 0xFFFFFFFFL
                     offset += chunkLen
                 }
@@ -400,6 +405,71 @@ class EspTunnel(
             }
         }
 
+        internal fun onClientHandshakeAck(expectedAck: Long, peerIsn: Long) {
+            synchronized(sendLock) {
+                localSeq = expectedAck
+                lastPeerAck = expectedAck
+                firstUnackedAtNanos = 0L
+                remoteInitialSeq = peerIsn
+                remoteSeq = (peerIsn + 1) and 0xFFFFFFFFL
+                connected = true
+                sendAck()
+            }
+            synLatch.countDown()
+        }
+
+        internal fun onPeerAck(peerAck: Long) {
+            synchronized(sendLock) {
+                if (seqDiff(peerAck, lastPeerAck) > 0 && seqDiff(peerAck, localSeq) <= 0) {
+                    lastPeerAck = peerAck
+                    firstUnackedAtNanos = if (lastPeerAck == localSeq) 0L else System.nanoTime()
+                }
+            }
+        }
+
+        fun unackedAgeMs(nowNanos: Long = System.nanoTime()): Long = synchronized(sendLock) {
+            val started = firstUnackedAtNanos
+            if (started == 0L || lastPeerAck == localSeq) 0L
+            else ((nowNanos - started) / 1_000_000L).coerceAtLeast(0L)
+        }
+
+        internal fun sendRst() {
+            synchronized(sendLock) {
+                val seqs = if (lastPeerAck != localSeq) listOf(lastPeerAck, localSeq) else listOf(lastPeerAck)
+                for (rstSeq in seqs) {
+                    val tcp = buildTcpSegment(
+                        srcPort = localPort,
+                        dstPort = remotePort,
+                        seq = rstSeq,
+                        ack = 0L,
+                        flags = 0x04, // RST
+                        payload = ByteArray(0),
+                        withMssOption = false,
+                        dstIp = remoteIp
+                    )
+                    sendTransportPacket(
+                        nextHeader = 6,
+                        srcPort = localPort,
+                        dstPort = remotePort,
+                        dstIp = remoteIp,
+                        transportBytes = tcp,
+                        useInnerIpsec = useInnerIpsec
+                    )
+                }
+            }
+        }
+
+        fun reset() {
+            tcpConns.remove("$localPort:$remotePort", this)
+            if (connected && !resetOrClosed) {
+                try {
+                    sendRst()
+                } catch (_: Throwable) {
+                }
+            }
+            markClosed()
+        }
+
         override fun close() {
             tcpConns.remove("$localPort:$remotePort", this)
             if (connected && !resetOrClosed) {
@@ -414,6 +484,7 @@ class EspTunnel(
         internal fun markClosed() {
             connected = false
             resetOrClosed = true
+            firstUnackedAtNanos = 0L
             outOfOrder.clear()
             outOfOrderBytes = 0
             pendingFinSeq = null
@@ -767,14 +838,13 @@ class EspTunnel(
         if ((flags and 0x12) == 0x12 && !conn.connected) {
             val expectedAck = (conn.localSeq + 1) and 0xFFFFFFFFL
             if (peerAck == expectedAck) {
-                conn.localSeq = expectedAck
-                conn.remoteInitialSeq = peerSeq
-                conn.remoteSeq = (peerSeq + 1) and 0xFFFFFFFFL
-                conn.connected = true
-                conn.sendAck()
-                conn.synLatch.countDown()
+                conn.onClientHandshakeAck(expectedAck, peerSeq)
             }
             return
+        }
+
+        if (conn.connected && (flags and 0x10) != 0) {
+            conn.onPeerAck(peerAck)
         }
 
         // 服务端主动建链的三次握手完成 ACK（可能同时携带数据或 FIN）
