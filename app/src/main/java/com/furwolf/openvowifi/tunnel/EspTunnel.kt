@@ -102,8 +102,15 @@ class EspTunnel(
     @Volatile private var pingLatch: CountDownLatch? = null
     @Volatile private var pingReplyInfo: String? = null
 
-    // 活跃的用户态 TCP 连接表 (key = "localPort:remotePort")
+    // 主动 IKEv2 DPD 探测等待器（串行化防 msgId 并发冲突）
+    private val ikeProbeLock = Any()
+    @Volatile private var pendingDpdMsgId: Int? = null
+    @Volatile private var pendingDpdLatch: CountDownLatch? = null
+    @Volatile private var pendingDpdAcked: Boolean = false
+
+    // 活跃的用户态 TCP 连接表 (key = "localPort:remotePort") 及同四元组历史序号
     private val tcpConns = ConcurrentHashMap<String, TcpConn>()
+    private val lastClientTcpSeq = ConcurrentHashMap<String, Long>()
 
     init {
         val v4Local = live.internalIpv4.firstOrNull()?.substringBefore("/")
@@ -255,6 +262,44 @@ class EspTunnel(
         }
     }
 
+    /**
+     * 按需主动发送一条加密 IKEv2 空载荷 INFORMATIONAL（RFC 7296 DPD）探测外层 ePDG 隧道生死。
+     * 仅在收到通过完整性校验且 msgId 匹配的 Responder 响应时返回 true。
+     */
+    fun probeIkeDpd(timeoutMs: Long = 3_000L): Boolean {
+        if (state.get() != State.RUNNING || timeoutMs <= 0L) return false
+        if (!live.ikeKeys.suite.isAead && live.ikeKeys.suite.integId == 0) return false
+        return synchronized(ikeProbeLock) {
+            if (state.get() != State.RUNNING) return@synchronized false
+            val msgId = nextIkeMsgId.getAndIncrement()
+            val latch = CountDownLatch(1)
+            pendingDpdAcked = false
+            pendingDpdMsgId = msgId
+            pendingDpdLatch = latch
+            try {
+                val perAttemptMs = (timeoutMs / 2L).coerceAtLeast(1L)
+                for (attempt in 1..2) {
+                    if (state.get() != State.RUNNING) return@synchronized false
+                    try {
+                        sendIkeInformational(0x08, msgId, 0, ByteArray(0), reportSocketFailure = false)
+                    } catch (_: Exception) {
+                        return@synchronized false
+                    }
+                    if (latch.await(perAttemptMs, TimeUnit.MILLISECONDS)) {
+                        return@synchronized pendingDpdAcked && state.get() == State.RUNNING
+                    }
+                }
+                false
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            } finally {
+                pendingDpdMsgId = null
+                pendingDpdLatch = null
+            }
+        }
+    }
+
     fun sendUdp(srcPort: Int, dstPort: Int, payload: ByteArray, useInnerIpsec: Boolean) {
         val udpBytes = buildUdpPacket(localIp, pcscfIp, srcPort, dstPort, payload)
         sendTransportPacket(
@@ -286,11 +331,13 @@ class EspTunnel(
         val remotePort: Int,
         val useInnerIpsec: Boolean,
         val remoteIp: InetAddress = pcscfIp,
-        val isServerAccepted: Boolean = false
+        val isServerAccepted: Boolean = false,
+        initialSeqOverride: Long? = null
     ) : Closeable {
         @Volatile var connected = false
         @Volatile var resetOrClosed = false
-        val initialLocalSeq: Long = (IkeCrypto.random.nextInt(0x3FFFFFFF) + 0x10000).toLong()
+        val initialLocalSeq: Long = initialSeqOverride
+            ?: (IkeCrypto.random.nextInt(0x3FFFFFFF) + 0x10000).toLong()
         var localSeq: Long = initialLocalSeq
         @Volatile var lastPeerAck: Long = initialLocalSeq
         @Volatile private var firstUnackedAtNanos: Long = 0L
@@ -437,28 +484,34 @@ class EspTunnel(
             else ((nowNanos - started) / 1_000_000L).coerceAtLeast(0L)
         }
 
+        internal fun sendRstAt(rstSeq: Long) {
+            synchronized(sendLock) {
+                val tcp = buildTcpSegment(
+                    srcPort = localPort,
+                    dstPort = remotePort,
+                    seq = rstSeq and 0xFFFFFFFFL,
+                    ack = 0L,
+                    flags = 0x04, // RST
+                    payload = ByteArray(0),
+                    withMssOption = false,
+                    dstIp = remoteIp
+                )
+                sendTransportPacket(
+                    nextHeader = 6,
+                    srcPort = localPort,
+                    dstPort = remotePort,
+                    dstIp = remoteIp,
+                    transportBytes = tcp,
+                    useInnerIpsec = useInnerIpsec
+                )
+            }
+        }
+
         internal fun sendRst() {
             synchronized(sendLock) {
                 val seqs = if (lastPeerAck != localSeq) listOf(lastPeerAck, localSeq) else listOf(lastPeerAck)
                 for (rstSeq in seqs) {
-                    val tcp = buildTcpSegment(
-                        srcPort = localPort,
-                        dstPort = remotePort,
-                        seq = rstSeq,
-                        ack = 0L,
-                        flags = 0x04, // RST
-                        payload = ByteArray(0),
-                        withMssOption = false,
-                        dstIp = remoteIp
-                    )
-                    sendTransportPacket(
-                        nextHeader = 6,
-                        srcPort = localPort,
-                        dstPort = remotePort,
-                        dstIp = remoteIp,
-                        transportBytes = tcp,
-                        useInnerIpsec = useInnerIpsec
-                    )
+                    sendRstAt(rstSeq)
                 }
             }
         }
@@ -486,6 +539,9 @@ class EspTunnel(
         }
 
         internal fun markClosed() {
+            if (!isServerAccepted) {
+                recordClientTcpSeq("$localPort:$remotePort", localSeq)
+            }
             connected = false
             resetOrClosed = true
             firstUnackedAtNanos = 0L
@@ -497,11 +553,24 @@ class EspTunnel(
         }
     }
 
+    private fun recordClientTcpSeq(key: String, seq: Long) {
+        val normalized = seq and 0xFFFFFFFFL
+        lastClientTcpSeq.compute(key) { _, prev ->
+            if (prev == null || seqDiff(normalized, prev) > 0) normalized else prev
+        }
+    }
+
     fun openTcp(localPort: Int, remotePort: Int, useInnerIpsec: Boolean, timeoutMs: Long = 4000): TcpConn? {
         if (state.get() == State.CLOSED) return null
         val key = "$localPort:$remotePort"
-        tcpConns.remove(key)?.close()
-        val conn = TcpConn(localPort, remotePort, useInnerIpsec)
+        tcpConns.remove(key)?.reset()
+        val prevSeq = lastClientTcpSeq[key]
+        val nextIsn = if (prevSeq != null) {
+            (prevSeq + 65_536L + IkeCrypto.random.nextInt(65_536).toLong()) and 0xFFFFFFFFL
+        } else {
+            null
+        }
+        val conn = TcpConn(localPort, remotePort, useInnerIpsec, initialSeqOverride = nextIsn)
         tcpConns[key] = conn
         var established = false
 
@@ -627,11 +696,28 @@ class EspTunnel(
     private fun handleIncomingIkeControl(ikePkt: ByteArray) {
         if (ikePkt.size < 32 || !matchesIkeSpis(ikePkt)) return
         if ((ikePkt[17].toInt() and 0xf0) != 0x20 || (ikePkt[18].toInt() and 0xff) != 37 ||
-            (ikePkt[19].toInt() and 0x28) != 0 || // must be a request from the original responder
             (ikePkt[16].toInt() and 0xff) != 46 || // authenticated SK, not a clear INFORMATIONAL
             readInt32(ikePkt, 24) != ikePkt.size || readUInt16(ikePkt, 30) != ikePkt.size - 28
         ) return
         if (!live.ikeKeys.suite.isAead && live.ikeKeys.suite.integId == 0) return
+
+        val dirFlags = ikePkt[19].toInt() and 0x28
+        val msgId = readInt32(ikePkt, 20)
+        if (dirFlags == 0x20) {
+            // Responder 对我方主动 DPD 请求的回复：需先通过 SK 完整性校验再放行等待器
+            if (pendingDpdMsgId != msgId) return
+            try {
+                IkeCrypto.decryptSkOrSkfPayload(live.ikeKeys, ikePkt, 32)
+            } catch (_: Exception) {
+                return
+            }
+            if (pendingDpdMsgId == msgId) {
+                pendingDpdAcked = true
+                pendingDpdLatch?.countDown()
+            }
+            return
+        }
+        if (dirFlags != 0x00) return // must be a request from the original responder
 
         val plain = try {
             IkeCrypto.decryptSkOrSkfPayload(live.ikeKeys, ikePkt, 32)
@@ -844,6 +930,13 @@ class EspTunnel(
             if (peerAck == expectedAck) {
                 conn.onClientHandshakeAck(expectedAck, peerSeq)
             }
+            return
+        }
+
+        // SYN_SENT 收到纯 ACK（RFC 5961 Challenge ACK / 半开残留）：用对端期待序号发 RST 清理
+        if (!conn.connected && (flags and 0x10) != 0 && (flags and 0x02) == 0) {
+            log("    [RX-TCP] SYN_SENT 收到对端 ACK ($srcPort -> $dstPort，疑似半开残留/TIME_WAIT)，发送 RST 清理")
+            conn.sendRstAt(peerAck)
             return
         }
 
@@ -1378,6 +1471,7 @@ class EspTunnel(
             innerSipSas.close()
             mediaUdpListeners.clear()
             pingLatch?.countDown()
+            pendingDpdLatch?.countDown()
             tcpConns.values.toList().forEach { it.markClosed() }
             tcpConns.clear()
         }
