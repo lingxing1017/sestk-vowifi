@@ -37,7 +37,13 @@ class ImsSipClient(
     private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val tcpResponseTimeoutMs: Long = 7_000L,
     private val tcpConnectTimeoutMs: Long = 4_000L,
-    private val tcpStaleUnackedMs: Long = 10_000L
+    private val tcpStaleUnackedMs: Long = 10_000L,
+    private val tcpKeepaliveIntervalMs: Long = 30_000L,
+    private val dpdProbeTimeoutMs: Long = 3_000L,
+    private val keepaliveFailProbeThreshold: Int = 2,
+    private val innerSaFailRecoverThreshold: Int = 3,
+    private val reRegFailProbeThreshold: Int = 2,
+    private val asyncProbeCooldownMs: Long = 15_000L
 ) : Closeable {
 
     enum class CallState { IDLE, OUTGOING_DIALING, OUTGOING_RINGING, INCOMING_RINGING, ACTIVE }
@@ -180,6 +186,8 @@ class ImsSipClient(
     private val registrationLock = Any()
     private var registrationLease: ImsRegistrationLease? = null
     private var registrationExpiryTask: ScheduledFuture<*>? = null
+    private val healthProbeRunning = AtomicBoolean(false)
+    @Volatile private var lastAsyncProbeAtMs: Long = Long.MIN_VALUE / 2
 
     private val pendingResponses = ConcurrentHashMap<Int, PendingWaiter>()
     private val tcpRxBuffers = ConcurrentHashMap<EspTunnel.TcpConn, ByteArrayOutputStream>()
@@ -584,23 +592,80 @@ class ImsSipClient(
         }
     }
 
+    private fun expireCurrentRegistration(reason: String): Boolean {
+        val currentLease = synchronized(registrationLock) { registrationLease } ?: return false
+        expireRegistration(currentLease, reason)
+        return true
+    }
+
+    private fun verifySessionHealthAndRecover(source: String, allowInnerSaRecovery: Boolean): Boolean {
+        if (closed.get() || !isRegistered) return false
+        if (activeDialog != null) {
+            log("ℹ️ [$source] 当前存在活跃通话，暂缓隧道健康检测与重建")
+            return false
+        }
+        if (!healthProbeRunning.compareAndSet(false, true)) return false
+        try {
+            if (closed.get() || !isRegistered || activeDialog != null) return false
+            log("🩺 [$source] 发送主动 IKEv2 DPD 探测外层 ePDG 隧道连通性...")
+            val dpdAlive = tunnel.probeIkeDpd(dpdProbeTimeoutMs)
+            if (closed.get() || !isRegistered) return false
+            if (activeDialog != null) {
+                log("ℹ️ [$source] 探测期间进入通话，暂缓重建")
+                return false
+            }
+            if (!dpdAlive) {
+                log("❌ [$source] ePDG DPD 探活无响应，外层隧道已静默断开，触发自动重建")
+                return expireCurrentRegistration("ePDG 隧道已静默断开")
+            }
+            if (allowInnerSaRecovery) {
+                log("⚠️ [$source] 外层 ePDG 隧道正常，但内层 SIP 通道 (dstPort=$targetPort) 持续不可用，触发重新注册")
+                return expireCurrentRegistration("IMS 内层 SIP 通道失效")
+            }
+            log("✅ [$source] 外层 ePDG 隧道 DPD 探活正常，保留当前会话")
+            return false
+        } finally {
+            healthProbeRunning.set(false)
+        }
+    }
+
+    private fun triggerAsyncDeadTunnelProbe(source: String) {
+        if (closed.get() || !isRegistered || activeDialog != null) return
+        val now = clockMs()
+        if (now - lastAsyncProbeAtMs < asyncProbeCooldownMs) return
+        if (healthProbeRunning.get()) return
+        lastAsyncProbeAtMs = now
+        Thread({
+            verifySessionHealthAndRecover(source = source, allowInnerSaRecovery = false)
+        }, "ImsSip-HealthProbe").apply { isDaemon = true; start() }
+    }
+
     private fun startTcpKeepalive() {
         tcpKeepaliveThread?.interrupt()
         if (!useTcp) return
         tcpKeepaliveThread = Thread({
+            var consecutiveFailures = 0
             while (!closed.get() && isRegistered && useTcp) {
                 try {
-                    Thread.sleep(45_000L)
+                    Thread.sleep(tcpKeepaliveIntervalMs)
                     if (closed.get() || !isRegistered || !useTcp) break
                     val conn = synchronized(tcpConnLock) { activeTcpConn }
                     if (conn != null && isTcpConnHealthy(conn, targetPort, useInnerIpsec)) {
                         try {
                             // RFC 5626 TCP SIP CRLF keepalive
                             conn.sendData("\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                            consecutiveFailures = 0
                         } catch (_: Throwable) {
                             log("⚠️ [TCP 保活] 保活发送异常，重置并重连...")
                             resetActiveTcp(conn)
-                            ensureActiveTcp(targetPort, useInnerIpsec, timeoutMs = tcpConnectTimeoutMs)
+                            val reconnected = ensureActiveTcp(targetPort, useInnerIpsec, timeoutMs = tcpConnectTimeoutMs)
+                            if (reconnected != null && reconnected.connected) {
+                                consecutiveFailures = 0
+                                log("✅ [TCP 保活] 重连成功 (dstPort=$targetPort)")
+                            } else {
+                                consecutiveFailures++
+                                log("⚠️ [TCP 保活] 自动重连失败 (连续第 $consecutiveFailures 次，dstPort=$targetPort)")
+                            }
                         }
                     } else {
                         if (conn != null && conn.connected) {
@@ -609,7 +674,22 @@ class ImsSipClient(
                         } else {
                             log("🔄 [TCP 保活] 检测到空闲 TCP 已断开，自动重连...")
                         }
-                        ensureActiveTcp(targetPort, useInnerIpsec, timeoutMs = tcpConnectTimeoutMs)
+                        val reconnected = ensureActiveTcp(targetPort, useInnerIpsec, timeoutMs = tcpConnectTimeoutMs)
+                        if (reconnected != null && reconnected.connected) {
+                            consecutiveFailures = 0
+                            log("✅ [TCP 保活] 空闲 TCP 重连成功 (dstPort=$targetPort)")
+                        } else {
+                            consecutiveFailures++
+                            log("⚠️ [TCP 保活] 自动重连失败 (连续第 $consecutiveFailures 次，dstPort=$targetPort)")
+                        }
+                    }
+
+                    if (consecutiveFailures >= keepaliveFailProbeThreshold) {
+                        val recovered = verifySessionHealthAndRecover(
+                            source = "TCP 保活连续 $consecutiveFailures 次重连失败",
+                            allowInnerSaRecovery = consecutiveFailures >= innerSaFailRecoverThreshold
+                        )
+                        if (recovered) break
                     }
                 } catch (_: InterruptedException) {
                     break
@@ -624,6 +704,7 @@ class ImsSipClient(
         reRegThread = Thread({
             var lease = initialLease
             var nextAttemptMs = lease.firstRefreshAtMs
+            var consecutiveFailures = 0
             while (!closed.get() && isRegistered) {
                 val now = clockMs()
                 if (now >= lease.expiresAtMs) {
@@ -639,6 +720,7 @@ class ImsSipClient(
                     val resp = runRegisterLoop(deadlineMs = lease.expiresAtMs)
                     if (closed.get() || !isRegistered) break
                     if (resp != null) {
+                        consecutiveFailures = 0
                         val renewal = applyRegistration(resp, previous = lease)
                         if (renewal == null) {
                             val reason = if (remainingWaitMs(lease.expiresAtMs) == 0L) {
@@ -657,6 +739,14 @@ class ImsSipClient(
                     break
                 } catch (e: Exception) {
                     log("⚠️ [IMS 保活] 重注册异常 (${e.javaClass.simpleName})")
+                }
+                consecutiveFailures++
+                if (consecutiveFailures >= reRegFailProbeThreshold) {
+                    val recovered = verifySessionHealthAndRecover(
+                        source = "IMS 重注册连续 $consecutiveFailures 次无响应",
+                        allowInnerSaRecovery = consecutiveFailures >= innerSaFailRecoverThreshold
+                    )
+                    if (recovered || closed.get() || !isRegistered) break
                 }
                 val failedAt = clockMs()
                 nextAttemptMs = lease.nextRetryAtMs(failedAt)
@@ -1665,6 +1755,9 @@ class ImsSipClient(
                     )
                     if (conn == null || !conn.connected) {
                         log("    ❌ SIP/TCP 连接未建立 (dstPort=$targetPort)")
+                        if (isRegistered) {
+                            triggerAsyncDeadTunnelProbe("SIP/TCP 建链失败")
+                        }
                         return null
                     }
                     if (closed.get() || remainingWaitMs(deadlineMs) == 0L) return null
