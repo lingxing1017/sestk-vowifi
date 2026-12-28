@@ -222,14 +222,14 @@ class VoWiFiForegroundService : Service() {
     @Volatile private var activeRingtone: Ringtone? = null
     @Volatile private var activeRingbackTone: ToneGenerator? = null
 
-    // 长短信分片拼接缓存
+    // 长短信分片拼接缓存（有界 + 停服/断线时统一清理）
     private data class MultipartBuffer(
         val sender: String,
         val totalParts: Int,
         val parts: TreeMap<Int, String> = TreeMap(),
         var flushFuture: ScheduledFuture<*>? = null
     )
-    private val multipartMap = HashMap<String, MultipartBuffer>()
+    private val multipartMap = LinkedHashMap<String, MultipartBuffer>()
 
     override fun onCreate() {
         super.onCreate()
@@ -651,9 +651,20 @@ class VoWiFiForegroundService : Service() {
         }
 
         // 长短信分片重组
+        if (concat.totalParts !in 1..255 || concat.partSeq !in 1..concat.totalParts) {
+            appendGlobalLog("⚠️ 收到异常长短信分片头 [${concat.partSeq}/${concat.totalParts}]，按普通短信保存")
+            commitIncomingSms(mtSms.sender, mtSms.text)
+            return
+        }
         val key = "${mtSms.sender}|${concat.refNum}|${concat.totalParts}"
         var completedText: String? = null
         synchronized(multipartMap) {
+            if (!multipartMap.containsKey(key) && multipartMap.size >= 64) {
+                val oldestKey = multipartMap.keys.firstOrNull()
+                if (oldestKey != null) {
+                    multipartMap.remove(oldestKey)?.flushFuture?.cancel(false)
+                }
+            }
             val buf = multipartMap.getOrPut(key) {
                 MultipartBuffer(mtSms.sender, concat.totalParts)
             }
@@ -667,19 +678,23 @@ class VoWiFiForegroundService : Service() {
             } else {
                 // 15 秒兜底：如果个别分片丢失，仍把已收到的拼起来，避免整条短信消失
                 buf.flushFuture?.cancel(false)
-                buf.flushFuture = scheduler.schedule({
-                    var partial: String? = null
-                    synchronized(multipartMap) {
-                        val b = multipartMap.remove(key)
-                        if (b != null && b.parts.isNotEmpty()) {
-                            partial = b.parts.values.joinToString("")
+                buf.flushFuture = try {
+                    scheduler.schedule({
+                        var partial: String? = null
+                        synchronized(multipartMap) {
+                            val b = multipartMap.remove(key)
+                            if (b != null && b.parts.isNotEmpty()) {
+                                partial = b.parts.values.joinToString("")
+                            }
                         }
-                    }
-                    partial?.let {
-                        appendGlobalLog("⚠️ 长短信分片超时未收齐，已保存已收到的分片")
-                        commitIncomingSms(mtSms.sender, it)
-                    }
-                }, 15, TimeUnit.SECONDS)
+                        partial?.let {
+                            appendGlobalLog("⚠️ 长短信分片超时未收齐，已保存已收到的分片")
+                            commitIncomingSms(mtSms.sender, it)
+                        }
+                    }, 15, TimeUnit.SECONDS)
+                } catch (_: RejectedExecutionException) {
+                    null
+                }
             }
         }
 
@@ -967,6 +982,16 @@ class VoWiFiForegroundService : Service() {
         stopSelf()
     }
 
+    private fun clearMultipartBuffers() {
+        synchronized(multipartMap) {
+            for (buf in multipartMap.values) {
+                buf.flushFuture?.cancel(false)
+                buf.flushFuture = null
+            }
+            multipartMap.clear()
+        }
+    }
+
     private fun invalidateSession() {
         wantsOnline = false
         ++connectionEpoch
@@ -974,6 +999,7 @@ class VoWiFiForegroundService : Service() {
         retryTask = null
         connectFuture?.cancel(true)
         connectFuture = null
+        clearMultipartBuffers()
         val existing = activeSession
         activeSession = null
         currentLearnedSmsc = null
