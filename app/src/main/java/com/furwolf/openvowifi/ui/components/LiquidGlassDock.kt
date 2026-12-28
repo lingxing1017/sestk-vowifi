@@ -492,6 +492,8 @@ private fun LiquidGlassDockCore(
         }
 
         // 第 1 层：水滴外未选中线框图标行（使用 ClipOp.Difference 像素级挖空水滴区域，零重影）
+        val cutoutPath = remember { Path() }
+        val lensPath = remember { Path() }
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -499,18 +501,17 @@ private fun LiquidGlassDockCore(
                     val left = lensX - lensW / 2f
                     val top = dockHeightPx / 2f - lensH / 2f
                     val r = min(lensW, lensH) / 2f
-                    val cutout = Path().apply {
-                        addRoundRect(
-                            RoundRect(
-                                left = left,
-                                top = top,
-                                right = left + lensW,
-                                bottom = top + lensH,
-                                cornerRadius = CornerRadius(r, r)
-                            )
+                    cutoutPath.reset()
+                    cutoutPath.addRoundRect(
+                        RoundRect(
+                            left = left,
+                            top = top,
+                            right = left + lensW,
+                            bottom = top + lensH,
+                            cornerRadius = CornerRadius(r, r)
                         )
-                    }
-                    clipPath(cutout, clipOp = ClipOp.Difference) {
+                    )
+                    clipPath(cutoutPath, clipOp = ClipOp.Difference) {
                         this@drawWithContent.drawContent()
                     }
                 }
@@ -568,17 +569,16 @@ private fun LiquidGlassDockCore(
                         val left = lensX - lensW / 2f
                         val top = cy - lensH / 2f
                         val r = min(lensW, lensH) / 2f
-                        val lensPath = Path().apply {
-                            addRoundRect(
-                                RoundRect(
-                                    left = left,
-                                    top = top,
-                                    right = left + lensW,
-                                    bottom = top + lensH,
-                                    cornerRadius = CornerRadius(r, r)
-                                )
+                        lensPath.reset()
+                        lensPath.addRoundRect(
+                            RoundRect(
+                                left = left,
+                                top = top,
+                                right = left + lensW,
+                                bottom = top + lensH,
+                                cornerRadius = CornerRadius(r, r)
                             )
-                        }
+                        )
                         val lp = liquidProgress
                         clipPath(lensPath, clipOp = ClipOp.Intersect) {
                             // 液态膨胀时透出背后底层画面供 AGSL 边缘凸透镜折射

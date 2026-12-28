@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -293,8 +294,13 @@ fun OpenVoWiFiApp(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val screenWidthDp = maxWidth
             val screenHeightDp = maxHeight
-            val imeVisible = WindowInsets.ime.getBottom(density) > 0
             val isCompactHeight = screenHeightDp < 620.dp
+            val imeInsets = WindowInsets.ime
+            val imeVisible by remember(isCompactHeight, smsSheetVisible, density) {
+                derivedStateOf {
+                    isCompactHeight && smsSheetVisible && imeInsets.getBottom(density) > 0
+                }
+            }
 
             // 底层：极光环境画布 + 轻透顶栏 + 各页内容（录入 Backdrop GraphicsLayer 供悬浮底栏与上浮面板实时模糊）
             Box(

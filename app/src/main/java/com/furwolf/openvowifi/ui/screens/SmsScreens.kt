@@ -63,8 +63,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -98,6 +100,7 @@ import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -517,7 +520,7 @@ fun SmsFloatingSheet(
     val context = LocalContext.current
     val density = LocalDensity.current
     val view = LocalView.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeInsets = WindowInsets.ime
 
     var recipientInput by rememberSaveable(composeMode) { mutableStateOf("") }
     var draft by rememberSaveable(composeMode, chatPeer) { mutableStateOf("") }
@@ -561,11 +564,16 @@ fun SmsFloatingSheet(
         prevCount = displayedMessages.size
     }
 
-    // UI-020: 弹起软键盘时自动滚至最新一条消息
-    LaunchedEffect(imeBottomPx) {
-        if (imeBottomPx > 0 && displayedMessages.isNotEmpty()) {
-            listState.animateScrollToItem(displayedMessages.lastIndex)
-        }
+    // UI-020: 弹起软键盘时自动滚至最新一条消息（仅响应可见态跳变，避免键盘动画逐帧重组）
+    val latestDisplayedCount by rememberUpdatedState(displayedMessages.size)
+    LaunchedEffect(imeInsets, density) {
+        snapshotFlow { imeInsets.getBottom(density) > 0 }
+            .distinctUntilChanged()
+            .collect { visible ->
+                if (visible && latestDisplayedCount > 0) {
+                    listState.animateScrollToItem(latestDisplayedCount - 1)
+                }
+            }
     }
 
     fun pasteRecipientFromClipboard() {
