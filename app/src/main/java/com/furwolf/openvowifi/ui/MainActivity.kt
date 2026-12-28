@@ -45,6 +45,7 @@ import com.furwolf.openvowifi.ui.screens.SmsPeerMatcher
 import com.furwolf.openvowifi.ui.screens.Socks5ProbeUiState
 import com.furwolf.openvowifi.ui.theme.OpenVoWiFiTheme
 import rikka.shizuku.Shizuku
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
@@ -63,6 +64,47 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     private var socks5ProbeSeq: Long = 0L
     private val permPrefs by lazy { getSharedPreferences("vowifi_perm_prefs", Context.MODE_PRIVATE) }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val cardDiagRunning = AtomicBoolean(false)
+    private val cardDiagIo = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "SESTK-CardDiag").apply { isDaemon = true }
+    }
+    private val probeDiagIo = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "SESTK-ProbeDiag").apply { isDaemon = true }
+    }
+
+    private inline fun runOnUiIfAlive(crossinline block: () -> Unit) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) block()
+        }
+    }
+
+    private fun openClearedDiagnosticLogs() {
+        VoWiFiForegroundService.clearLogs()
+        val (lines, seq) = VoWiFiForegroundService.getLogLinesSnapshotWithSeq()
+        uiState = uiState.copy(logSheetOpen = true, logLines = lines, logSeq = seq)
+    }
+
+    private fun runSerializedCardTask(busyToast: String? = "已有读卡或诊断任务正在执行，请稍候", task: () -> Unit): Boolean {
+        if (!cardDiagRunning.compareAndSet(false, true)) {
+            if (busyToast != null) {
+                Toast.makeText(this, busyToast, Toast.LENGTH_SHORT).show()
+            }
+            return false
+        }
+        return try {
+            cardDiagIo.execute {
+                try {
+                    task()
+                } finally {
+                    cardDiagRunning.set(false)
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            cardDiagRunning.set(false)
+            false
+        }
+    }
     private val logFlushPending = AtomicBoolean(false)
     private val logFlushRunnable = Runnable {
         logFlushPending.set(false)
@@ -518,6 +560,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     }
 
     override fun onDestroy() {
+        cardDiagIo.shutdownNow()
+        probeDiagIo.shutdownNow()
         runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         runCatching { unregisterReceiver(usbPermissionReceiver) }
         runCatching { unregisterReceiver(usbAttachDetachReceiver) }
@@ -745,25 +789,29 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     private fun executeShizukuAidDiscovery() {
         if (uiState.shizukuQuerying) return
         uiState = uiState.copy(shizukuQuerying = true)
-        Thread {
-            val result = ShizukuAidDiscovery.querySlotAids()
-            runOnUiThread {
-                uiState = uiState.copy(shizukuQuerying = false)
-                when (result) {
-                    is ShizukuAidDiscovery.QueryResult.Success -> {
-                        if (result.slots.size == 1) {
-                            applyDiscoveredSlot(result.slots.first())
-                        } else {
-                            uiState = uiState.copy(discoveredSlotAids = result.slots)
+        runCatching {
+            probeDiagIo.execute {
+                val result = ShizukuAidDiscovery.querySlotAids()
+                runOnUiIfAlive {
+                    uiState = uiState.copy(shizukuQuerying = false)
+                    when (result) {
+                        is ShizukuAidDiscovery.QueryResult.Success -> {
+                            if (result.slots.size == 1) {
+                                applyDiscoveredSlot(result.slots.first())
+                            } else {
+                                uiState = uiState.copy(discoveredSlotAids = result.slots)
+                            }
                         }
-                    }
-                    is ShizukuAidDiscovery.QueryResult.Failure -> {
-                        VoWiFiForegroundService.appendGlobalLog("⚠️ Shizuku 读取 AID 失败：${result.message}")
-                        Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                        is ShizukuAidDiscovery.QueryResult.Failure -> {
+                            VoWiFiForegroundService.appendGlobalLog("⚠️ Shizuku 读取 AID 失败：${result.message}")
+                            Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
-        }.start()
+        }.onFailure {
+            uiState = uiState.copy(shizukuQuerying = false)
+        }
     }
 
     private fun applyDiscoveredSlot(slot: DiscoveredSlotAids) {
@@ -847,19 +895,17 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
         val cfg = uiState.config
         val isUsb = UsimClientFactory.isUsbMode(cfg.readerMode)
-        uiState = uiState.copy(
-            cardInfoText = if (isUsb) "正在通过 USB OTG 读卡器读取 SIM 卡..." else "正在通过 OMAPI 读取当前激活 Profile..."
-        )
-        Thread {
+        val appContext = applicationContext
+        val started = runSerializedCardTask(busyToast = null) {
             try {
-                UsimClientFactory.create(applicationContext, cfg.readerMode).use { usim ->
+                UsimClientFactory.create(appContext, cfg.readerMode).use { usim ->
                     if (!usim.connect(
                             usimAidOverride = cfg.usimAidOverride,
                             isimAidOverride = cfg.isimAidOverride,
                             log = VoWiFiForegroundService::appendGlobalLog
                         )
                     ) {
-                        runOnUiThread {
+                        runOnUiIfAlive {
                             uiState = uiState.copy(
                                 cardInfoText = if (isUsb) {
                                     "❌ USB OTG 读卡器连接失败（请检查手机 OTG 开关、USB 授权与 SIM 卡接触，详见「查看日志」）"
@@ -868,12 +914,12 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                                 }
                             )
                         }
-                        return@Thread
+                        return@runSerializedCardTask
                     }
                     val profile = usim.readProfileInfo(VoWiFiForegroundService::appendGlobalLog)
                     if (profile == null) {
-                        runOnUiThread { uiState = uiState.copy(cardInfoText = "❌ 读取 EF_IMSI 失败") }
-                        return@Thread
+                        runOnUiIfAlive { uiState = uiState.copy(cardInfoText = "❌ 读取 EF_IMSI 失败") }
+                        return@runSerializedCardTask
                     }
                     val masked = if (profile.imsi.length > 8) "${profile.imsi.take(6)}******${profile.imsi.takeLast(3)}" else profile.imsi
                     val summary = buildString {
@@ -887,7 +933,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                         append("IMS Domain : ${profile.imsDomain} (ISIM=${profile.hasIsim})\n")
                         append("卡内 SMSC  : ${profile.smscNumber ?: "(未读到，收信时自动学习)"}")
                     }
-                    runOnUiThread {
+                    runOnUiIfAlive {
                         uiState = uiState.copy(
                             cardInfoText = summary,
                             defaultEpdgHint = profile.defaultEpdgFqdn,
@@ -896,9 +942,14 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                     }
                 }
             } catch (e: Throwable) {
-                runOnUiThread { uiState = uiState.copy(cardInfoText = "读卡异常: ${e.message}") }
+                runOnUiIfAlive { uiState = uiState.copy(cardInfoText = "读卡异常: ${e.message}") }
             }
-        }.start()
+        }
+        if (started) {
+            uiState = uiState.copy(
+                cardInfoText = if (isUsb) "正在通过 USB OTG 读卡器读取 SIM 卡..." else "正在通过 OMAPI 读取当前激活 Profile..."
+            )
+        }
     }
 
     private fun runTestEpdg() {
@@ -907,19 +958,17 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             return
         }
         val cfg = uiState.config
-        repo.saveConfig(cfg)
-        VoWiFiForegroundService.clearLogs()
-        uiState = uiState.copy(logSheetOpen = true, logLines = emptyList(), logSeq = VoWiFiForegroundService.logSeq)
-        Thread {
+        val appContext = applicationContext
+        val started = runSerializedCardTask {
             try {
-                UsimClientFactory.create(applicationContext, cfg.readerMode).use { usim ->
+                UsimClientFactory.create(appContext, cfg.readerMode).use { usim ->
                     if (!usim.connect(
                             usimAidOverride = cfg.usimAidOverride,
                             isimAidOverride = cfg.isimAidOverride,
                             log = VoWiFiForegroundService::appendGlobalLog
                         )
-                    ) return@Thread
-                    val profile = usim.readProfileInfo(VoWiFiForegroundService::appendGlobalLog) ?: return@Thread
+                    ) return@runSerializedCardTask
+                    val profile = usim.readProfileInfo(VoWiFiForegroundService::appendGlobalLog) ?: return@runSerializedCardTask
                     IkeV2EpdgClient().connectAndAcquireImsConfig(
                         usimClient = usim,
                         profile = profile,
@@ -934,7 +983,11 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             } catch (e: Throwable) {
                 VoWiFiForegroundService.appendGlobalLog("[异常] ${e.javaClass.name}: ${e.message}")
             }
-        }.start()
+        }
+        if (started) {
+            repo.saveConfig(cfg)
+            openClearedDiagnosticLogs()
+        }
     }
 
     private fun runTestSocks5Proxy(proxyCfg: Socks5ProxyConfig) {
@@ -954,32 +1007,38 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         val testDomain = cfg.epdgOverride.trim()
             .ifBlank { uiState.defaultEpdgHint.trim() }
             .ifBlank { "one.one.one.one" }
-        Thread({
-            val res = try {
-                Socks5DnsResolver.runConnectivityProbeDetailed(
-                    config = normalized,
-                    testDomain = testDomain,
-                    log = VoWiFiForegroundService::appendGlobalLog
-                )
-            } catch (e: Throwable) {
-                val msg = "${e.javaClass.simpleName}: ${e.message}"
-                VoWiFiForegroundService.appendGlobalLog("[异常] $msg")
-                Socks5DnsResolver.ProbeResult(false, null, "测试异常", msg)
-            }
-            runOnUiThread {
-                if (socks5ProbeSeq == seq) {
-                    uiState = uiState.copy(
-                        socks5Probe = Socks5ProbeUiState(
-                            testing = false,
-                            probeKey = key,
-                            success = res.success,
-                            badgeText = res.badgeText,
-                            detailText = res.detailText
-                        )
+        runCatching {
+            probeDiagIo.execute {
+                val res = try {
+                    Socks5DnsResolver.runConnectivityProbeDetailed(
+                        config = normalized,
+                        testDomain = testDomain,
+                        log = VoWiFiForegroundService::appendGlobalLog
                     )
+                } catch (e: Throwable) {
+                    val msg = "${e.javaClass.simpleName}: ${e.message}"
+                    VoWiFiForegroundService.appendGlobalLog("[异常] $msg")
+                    Socks5DnsResolver.ProbeResult(false, null, "测试异常", msg)
+                }
+                runOnUiIfAlive {
+                    if (socks5ProbeSeq == seq) {
+                        uiState = uiState.copy(
+                            socks5Probe = Socks5ProbeUiState(
+                                testing = false,
+                                probeKey = key,
+                                success = res.success,
+                                badgeText = res.badgeText,
+                                detailText = res.detailText
+                            )
+                        )
+                    }
                 }
             }
-        }, "SESTK-Socks5Probe").start()
+        }.onFailure {
+            if (socks5ProbeSeq == seq) {
+                uiState = uiState.copy(socks5Probe = Socks5ProbeUiState())
+            }
+        }
     }
 
     private fun runFullProbe() {
@@ -988,12 +1047,10 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             return
         }
         val cfg = uiState.config
-        repo.saveConfig(cfg)
-        VoWiFiForegroundService.clearLogs()
-        uiState = uiState.copy(logSheetOpen = true, logLines = emptyList(), logSeq = VoWiFiForegroundService.logSeq)
-        Thread {
+        val appContext = applicationContext
+        val started = runSerializedCardTask {
             try {
-                SimProbeEngine(applicationContext).runAllProbes(
+                SimProbeEngine(appContext).runAllProbes(
                     usimAidOverride = cfg.usimAidOverride,
                     isimAidOverride = cfg.isimAidOverride,
                     log = VoWiFiForegroundService::appendGlobalLog
@@ -1001,7 +1058,11 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             } catch (e: Throwable) {
                 VoWiFiForegroundService.appendGlobalLog("[异常] ${e.javaClass.name}: ${e.message}")
             }
-        }.start()
+        }
+        if (started) {
+            repo.saveConfig(cfg)
+            openClearedDiagnosticLogs()
+        }
     }
 
     private fun runTestEnvelope(plmn: String) {
@@ -1010,17 +1071,16 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             return
         }
         val cfg = uiState.config
-        VoWiFiForegroundService.clearLogs()
-        uiState = uiState.copy(logSheetOpen = true, logLines = emptyList(), logSeq = VoWiFiForegroundService.logSeq)
-        Thread {
+        val appContext = applicationContext
+        val started = runSerializedCardTask {
             try {
-                UsimClientFactory.create(applicationContext, cfg.readerMode).use { usim ->
+                UsimClientFactory.create(appContext, cfg.readerMode).use { usim ->
                     if (!usim.connect(
                             usimAidOverride = cfg.usimAidOverride,
                             isimAidOverride = cfg.isimAidOverride,
                             log = VoWiFiForegroundService::appendGlobalLog
                         )
-                    ) return@Thread
+                    ) return@runSerializedCardTask
                     usim.testSendLocationEnvelope(plmn, VoWiFiForegroundService::appendGlobalLog)
                     val profile = usim.readProfileInfo { }
                     if (profile != null) {
@@ -1036,7 +1096,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                             append("IMS Domain : ${profile.imsDomain} (ISIM=${profile.hasIsim})\n")
                             append("卡内 SMSC  : ${profile.smscNumber ?: "(未读到，收信时自动学习)"}")
                         }
-                        runOnUiThread {
+                        runOnUiIfAlive {
                             uiState = uiState.copy(
                                 cardInfoText = summary,
                                 defaultEpdgHint = profile.defaultEpdgFqdn,
@@ -1048,6 +1108,9 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             } catch (e: Throwable) {
                 VoWiFiForegroundService.appendGlobalLog("[异常] ${e.javaClass.name}: ${e.message}")
             }
-        }.start()
+        }
+        if (started) {
+            openClearedDiagnosticLogs()
+        }
     }
 }
