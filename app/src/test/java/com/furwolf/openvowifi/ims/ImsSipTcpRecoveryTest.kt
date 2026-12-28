@@ -7,6 +7,7 @@ import com.furwolf.openvowifi.sim.UsimClient
 import com.furwolf.openvowifi.tunnel.EspTunnel
 import com.furwolf.openvowifi.tunnel.FixtureSocket
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.checksum
+import com.furwolf.openvowifi.tunnel.TunnelFixtures.informational
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.ipv4
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.live
 import com.furwolf.openvowifi.tunnel.TunnelFixtures.outerEsp
@@ -45,10 +46,12 @@ class ImsSipTcpRecoveryTest {
         private val live: IkeV2EpdgClient.LiveEpdgTunnel,
         private val onSyn: (synCount: Int) -> Boolean = { true },
         private val onSipMessage: (attempt: Int, raw: ByteArray) -> Int? = { _, _ -> 202 },
-        private val ackRegisterBytes: Boolean = true
+        private val ackRegisterBytes: Boolean = true,
+        private val replyIkeDpd: Boolean = false
     ) : AutoCloseable {
         val synCount = AtomicInteger(0)
         val rstCount = AtomicInteger(0)
+        val dpdCount = AtomicInteger(0)
         val receivedMessages = CopyOnWriteArrayList<ByteArray>()
         private val running = AtomicBoolean(true)
         private val outerSeq = AtomicInteger(1)
@@ -64,7 +67,17 @@ class ImsSipTcpRecoveryTest {
             while (running.get()) {
                 val wire = socket.sent.poll(50, TimeUnit.MILLISECONDS) ?: continue
                 if (wire.size <= 1) continue
-                if (live.useNonEspMarkerForIke && wire.size >= 4 && ByteBuffer.wrap(wire, 0, 4).int == 0) continue
+                if (live.useNonEspMarkerForIke && wire.size >= 4 && ByteBuffer.wrap(wire, 0, 4).int == 0) {
+                    val ike = wire.copyOfRange(4, wire.size)
+                    if (ike.size >= 32 && (ike[18].toInt() and 0xff) == 37 && (ike[19].toInt() and 0x28) == 0x08) {
+                        dpdCount.incrementAndGet()
+                        if (replyIkeDpd) {
+                            val msgId = ByteBuffer.wrap(ike, 20, 4).int
+                            socket.enqueue(informational(live, msgId, flags = 0x20))
+                        }
+                    }
+                    continue
+                }
 
                 val innerIp = runCatching { unwrapOuterEspInnerIp(live, wire) }.getOrNull() ?: continue
                 when (innerIp[9].toInt() and 0xff) {
@@ -73,6 +86,11 @@ class ImsSipTcpRecoveryTest {
                 }
             }
         }, "MockPcscfServer").apply { isDaemon = true; start() }
+
+        fun sendPeerFin() {
+            sendPeerTcp(flags = 0x11, ack = clientSeq)
+            peerSeq = (peerSeq + 1L) and 0xffffffffL
+        }
 
         private fun handleIcmpPing(innerIp: ByteArray) {
             val hdrLen = (innerIp[0].toInt() and 0x0f) * 4
@@ -173,9 +191,13 @@ class ImsSipTcpRecoveryTest {
         onSyn: (synCount: Int) -> Boolean = { true },
         onSipMessage: (attempt: Int, raw: ByteArray) -> Int? = { _, _ -> 202 },
         ackRegisterBytes: Boolean = true,
+        replyIkeDpd: Boolean = false,
+        onRegistrationLost: ((String) -> Unit)? = null,
         tcpResponseTimeoutMs: Long = 200L,
         tcpConnectTimeoutMs: Long = 800L,
         tcpStaleUnackedMs: Long = 10_000L,
+        tcpKeepaliveIntervalMs: Long = 30_000L,
+        dpdProbeTimeoutMs: Long = 300L,
         block: (ImsSipClient, MockPcscfServer, List<String>) -> Unit
     ) {
         val socket = FixtureSocket()
@@ -185,17 +207,20 @@ class ImsSipTcpRecoveryTest {
 
         EspTunnel(live) {}.use { tunnel ->
             tunnel.start()
-            MockPcscfServer(socket, live, onSyn, onSipMessage, ackRegisterBytes).use { server ->
+            MockPcscfServer(socket, live, onSyn, onSipMessage, ackRegisterBytes, replyIkeDpd).use { server ->
                 ImsSipClient(
                     tunnel = tunnel,
                     usimClient = StubUsimClient(),
                     profile = profile,
                     log = { logs.add(it) },
                     onSmsReceived = {},
+                    onRegistrationLost = onRegistrationLost,
                     clockMs = { System.nanoTime() / 1_000_000L },
                     tcpResponseTimeoutMs = tcpResponseTimeoutMs,
                     tcpConnectTimeoutMs = tcpConnectTimeoutMs,
-                    tcpStaleUnackedMs = tcpStaleUnackedMs
+                    tcpStaleUnackedMs = tcpStaleUnackedMs,
+                    tcpKeepaliveIntervalMs = tcpKeepaliveIntervalMs,
+                    dpdProbeTimeoutMs = dpdProbeTimeoutMs
                 ).use { client ->
                     assertTrue(client.register())
                     block(client, server, logs)
@@ -264,5 +289,98 @@ class ImsSipTcpRecoveryTest {
         assertEquals(2, server.synCount.get())
         assertTrue(server.rstCount.get() >= 1)
         assertTrue(logs.any { it.contains("长期未确认数据") })
+    }
+
+    @Test
+    fun tcpKeepaliveLogsExplicitReconnectSuccessAfterIdlePeerFin() {
+        val lost = AtomicBoolean(false)
+        withRegisteredClient(
+            onRegistrationLost = { lost.set(true) },
+            tcpKeepaliveIntervalMs = 80L,
+            tcpConnectTimeoutMs = 400L
+        ) { client, server, logs ->
+            server.sendPeerFin()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (logs.none { it.contains("空闲 TCP 重连成功") } && System.nanoTime() < deadline) {
+                Thread.sleep(20L)
+            }
+            assertTrue("Expected explicit keepalive reconnect success log", logs.any { it.contains("空闲 TCP 重连成功") })
+            assertTrue(client.hasActiveTcpConn())
+            assertFalse(lost.get())
+        }
+    }
+
+    @Test
+    fun deadOuterTunnelTriggersAutoRecoveryViaDpdWithoutWaitingForLease() {
+        val lostReason = java.util.concurrent.atomic.AtomicReference<String?>()
+        val lostLatch = java.util.concurrent.CountDownLatch(1)
+        withRegisteredClient(
+            onSyn = { synIndex -> synIndex == 1 }, // accept initial register, reject reconnect SYNs
+            replyIkeDpd = false, // outer ePDG tunnel is silently dead
+            onRegistrationLost = { reason ->
+                lostReason.set(reason)
+                lostLatch.countDown()
+            },
+            tcpKeepaliveIntervalMs = 60L,
+            tcpConnectTimeoutMs = 120L,
+            dpdProbeTimeoutMs = 120L
+        ) { client, server, logs ->
+            server.sendPeerFin()
+            assertTrue("Expected dead tunnel recovery callback", lostLatch.await(3, TimeUnit.SECONDS))
+            assertEquals("ePDG 隧道已静默断开", lostReason.get())
+            assertFalse(client.isRegistered)
+            assertTrue(server.dpdCount.get() >= 1)
+            assertTrue(logs.any { it.contains("自动重连失败") })
+        }
+    }
+
+    @Test
+    fun aliveOuterTunnelWithBrokenInnerPortWaitsForInnerSaThresholdBeforeRecovery() {
+        val lostReason = java.util.concurrent.atomic.AtomicReference<String?>()
+        val lostLatch = java.util.concurrent.CountDownLatch(1)
+        withRegisteredClient(
+            onSyn = { synIndex -> synIndex == 1 }, // inner port refuses reconnects
+            replyIkeDpd = true, // outer ePDG tunnel is healthy
+            onRegistrationLost = { reason ->
+                lostReason.set(reason)
+                lostLatch.countDown()
+            },
+            tcpKeepaliveIntervalMs = 60L,
+            tcpConnectTimeoutMs = 120L,
+            dpdProbeTimeoutMs = 200L
+        ) { _, server, logs ->
+            server.sendPeerFin()
+            assertTrue("Expected inner SA recovery callback after threshold", lostLatch.await(4, TimeUnit.SECONDS))
+            assertEquals("IMS 内层 SIP 通道失效", lostReason.get())
+            assertTrue("Expected DPD probe to succeed before threshold recovery", server.dpdCount.get() >= 2)
+            assertTrue(logs.any { it.contains("连续第 3 次") })
+        }
+    }
+
+    @Test
+    fun smsTcpConnectFailureTriggersAsyncDpdProbeAndRecoversDeadTunnel() {
+        val lostReason = java.util.concurrent.atomic.AtomicReference<String?>()
+        val lostLatch = java.util.concurrent.CountDownLatch(1)
+        withRegisteredClient(
+            onSyn = { synIndex -> synIndex == 1 },
+            replyIkeDpd = false,
+            onRegistrationLost = { reason ->
+                lostReason.set(reason)
+                lostLatch.countDown()
+            },
+            tcpKeepaliveIntervalMs = 60_000L, // keepalive won't fire during test
+            tcpConnectTimeoutMs = 150L,
+            dpdProbeTimeoutMs = 150L
+        ) { client, server, _ ->
+            server.sendPeerFin()
+            val finDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (client.hasActiveTcpConn() && System.nanoTime() < finDeadline) {
+                Thread.sleep(10L)
+            }
+            assertFalse(client.sendSms("+447700900123", "Trigger dead tunnel check", smscOverride = "+447782000800").accepted)
+            assertTrue("Expected async DPD probe to trigger recovery", lostLatch.await(3, TimeUnit.SECONDS))
+            assertEquals("ePDG 隧道已静默断开", lostReason.get())
+            assertTrue(server.dpdCount.get() >= 1)
+        }
     }
 }
