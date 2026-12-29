@@ -927,7 +927,7 @@ fun ConfigScreen(
                             }
                         }
                         Text(
-                            text = "${appInfo.versionName?.let { "v$it" } ?: "未知版本"} · ${appInfo.packageName}",
+                            text = appInfo.versionName?.let { "v$it" } ?: "未知版本",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp,

@@ -50,7 +50,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.MarkChatRead
@@ -1591,7 +1590,7 @@ private fun LiquidChatBubble(
                     val (icon, label, tint) = when (msg.status) {
                         SmsRepository.STATUS_SENDING -> Triple(Icons.Rounded.Schedule, "发送中", glass.muted)
                         SmsRepository.STATUS_ACCEPTED -> Triple(Icons.Rounded.Check, "已提交", glass.muted)
-                        SmsRepository.STATUS_DELIVERED -> Triple(Icons.Rounded.CheckCircleOutline, "短信中心已确认", glass.accent)
+                        SmsRepository.STATUS_DELIVERED -> Triple(Icons.Rounded.Check, "已发送", glass.accent)
                         else -> Triple(Icons.Rounded.Check, msg.status, glass.muted)
                     }
                     Icon(
