@@ -5,7 +5,6 @@ import android.content.Context
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.view.HapticFeedbackConstants
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -398,6 +397,7 @@ fun DialpadGlassSheet(
     onNumberChange: (String) -> Unit,
     onCollapse: () -> Unit,
     onPlaceCall: () -> Unit,
+    onShowNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val glass = LiquidGlassTheme.colors
@@ -427,7 +427,7 @@ fun DialpadGlassSheet(
         val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
         val cleaned = extractDialableFromClipboard(clipText)
         if (cleaned.isEmpty()) {
-            Toast.makeText(context, "剪贴板中没有有效电话号码", Toast.LENGTH_SHORT).show()
+            onShowNotice("剪贴板中没有有效电话号码")
             return
         }
         val next = if (number.startsWith("+") && number.length <= 4 && !cleaned.startsWith("+")) {
@@ -436,7 +436,7 @@ fun DialpadGlassSheet(
             cleaned
         }
         onNumberChange(next)
-        Toast.makeText(context, "已粘贴号码", Toast.LENGTH_SHORT).show()
+        onShowNotice("已粘贴号码")
     }
 
     fun playKeyFeedback(digit: String) {

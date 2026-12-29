@@ -223,6 +223,7 @@ interface OpenVoWiFiActions {
     fun onRequestNotifPermission()
     fun onRequestMicPermission()
     fun onClearLogs()
+    fun onShowNotice(message: String)
     fun onCopyText(label: String, text: String, showBanner: Boolean = true)
 }
 
@@ -264,7 +265,7 @@ fun OpenVoWiFiApp(
         }
     }
 
-    // 顶部轻量玻璃反馈胶囊（UI-022 隐式复制提示，1.6s 自动消失）
+    // 顶部轻量玻璃反馈胶囊（统一所有前台轻提示与隐式复制反馈）
     var bannerVisible by remember { mutableStateOf(false) }
     var bannerDisplayText by remember { mutableStateOf("") }
     LaunchedEffect(state.glassBannerSeq) {
@@ -272,7 +273,7 @@ fun OpenVoWiFiApp(
         if (state.glassBannerSeq > 0L && !text.isNullOrBlank()) {
             bannerDisplayText = text
             bannerVisible = true
-            delay(1600L)
+            delay(if (text.length > 18) 2200L else 1600L)
             bannerVisible = false
         }
     }
@@ -497,6 +498,7 @@ fun OpenVoWiFiApp(
                     number = dialNumber,
                     onNumberChange = actions::onUpdateDialNumber,
                     onCollapse = { actions.onSetDialpadOpen(false) },
+                    onShowNotice = actions::onShowNotice,
                     onPlaceCall = {
                         if (dialNumber.isNotBlank()) {
                             actions.onSetDialpadOpen(false)
@@ -578,7 +580,8 @@ fun OpenVoWiFiApp(
                     onDismiss = actions::onCloseChat,
                     onSendSms = actions::onSendSms,
                     onCallPeer = actions::onPlaceCall,
-                    onCopyText = actions::onCopyText
+                    onCopyText = actions::onCopyText,
+                    onShowNotice = actions::onShowNotice
                 )
             }
 
@@ -659,7 +662,7 @@ fun OpenVoWiFiApp(
                 }
             }
 
-            // 悬浮层 8：顶部轻量玻璃复制/提示胶囊（UI-022 隐式复制反馈）
+            // 悬浮层 8：顶部轻量玻璃提示胶囊（统一所有前台轻提示与隐式复制反馈）
             AnimatedVisibility(
                 visible = bannerVisible,
                 enter = fadeIn(tween(160)) + scaleIn(tween(180), initialScale = 0.92f),
@@ -667,18 +670,22 @@ fun OpenVoWiFiApp(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 8.dp)
+                    .padding(top = 8.dp, start = 16.dp, end = 16.dp)
             ) {
                 val glass = LiquidGlassTheme.colors
                 GlassPill(
                     containerColor = glass.glassSheet,
-                    shadowElevation = 10.dp
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.widthIn(max = 328.dp)
                 ) {
                     Text(
                         text = bannerDisplayText,
                         fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = glass.fg,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                     )
                 }

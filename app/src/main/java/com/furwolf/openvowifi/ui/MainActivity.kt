@@ -16,7 +16,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -88,7 +87,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     private fun runSerializedCardTask(
         busyTask: ConfigBusyTask,
         useProbePool: Boolean = false,
-        busyToast: String? = "已有读卡或诊断任务正在执行，请先等待或取消",
+        busyNotice: String? = "已有读卡或诊断任务正在执行，请先等待或取消",
         task: (isCancelled: () -> Boolean) -> Unit
     ): Boolean {
         val started = viewModel.startBusyTask(
@@ -99,8 +98,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             },
             work = task
         )
-        if (!started && busyToast != null) {
-            Toast.makeText(this, busyToast, Toast.LENGTH_SHORT).show()
+        if (!started && busyNotice != null) {
+            viewModel.showGlassBanner(busyNotice)
         }
         return started
     }
@@ -123,14 +122,14 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                 val action = pendingUsbAction
                 pendingUsbAction = null
                 if (granted) {
-                    Toast.makeText(this@MainActivity, "USB 读卡器已授权", Toast.LENGTH_SHORT).show()
+                    viewModel.showGlassBanner("USB 读卡器已授权")
                     if (action != null) {
                         action.invoke()
                     } else if (VoWiFiForegroundService.currentState == VoWiFiForegroundService.ConnState.OFFLINE) {
                         runReadProfile()
                     }
                 } else {
-                    Toast.makeText(this@MainActivity, "未授予 USB 读卡器权限", Toast.LENGTH_SHORT).show()
+                    viewModel.showGlassBanner("未授予 USB 读卡器权限")
                 }
             }
         }
@@ -151,7 +150,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
                 executeShizukuAidDiscovery()
             } else {
-                Toast.makeText(this, "未授予 Shizuku 权限", Toast.LENGTH_SHORT).show()
+                viewModel.showGlassBanner("未授予 Shizuku 权限")
             }
         }
     }
@@ -176,7 +175,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             }
             window.decorView.post(::consumeForegroundActions)
         } else {
-            Toast.makeText(this, "请允许麦克风权限后再接打电话", Toast.LENGTH_LONG).show()
+            viewModel.showGlassBanner("请允许麦克风权限后再接打电话")
         }
     }
 
@@ -284,7 +283,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         override fun onSendSms(peer: String, text: String): Boolean {
             val svc = VoWiFiForegroundService.instance
             if (svc == null || VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.ONLINE) {
-                Toast.makeText(this@MainActivity, "请先点击右上角「上线」", Toast.LENGTH_SHORT).show()
+                viewModel.showGlassBanner("请先点击右上角「上线」")
                 return false
             }
             val targetPeer = SmsPeerMatcher.findMatchingPeer(
@@ -322,7 +321,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
         override fun onPlaceCall(destNumber: String) {
             if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.ONLINE) {
-                Toast.makeText(this@MainActivity, "请先点击右上角「上线」", Toast.LENGTH_SHORT).show()
+                viewModel.showGlassBanner("请先点击右上角「上线」")
                 return
             }
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -381,7 +380,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                 refreshUsbReaderStatus()
             }
             if (showToast) {
-                Toast.makeText(this@MainActivity, "配置已保存", Toast.LENGTH_SHORT).show()
+                viewModel.showGlassBanner("配置已保存")
             }
         }
 
@@ -468,6 +467,10 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             viewModel.showGlassBanner("已取消${cancelled.label}")
         }
 
+        override fun onShowNotice(message: String) {
+            viewModel.showGlassBanner(message)
+        }
+
         override fun onCopyText(label: String, text: String, showBanner: Boolean) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = ClipData.newPlainText(label, text)
@@ -478,10 +481,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             }
             cm.setPrimaryClip(clip)
             if (showBanner) {
-                uiState = uiState.copy(
-                    glassBannerText = "已复制$label",
-                    glassBannerSeq = uiState.glassBannerSeq + 1L
-                )
+                viewModel.showGlassBanner(if (label.isBlank()) "已复制" else "已复制$label")
             }
         }
     }
@@ -628,8 +628,14 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     override fun onCallEnded(reason: String) {
         runOnUiThread {
+            val prev = uiState.activeCall
+            val wasSilentReject = prev != null &&
+                prev.state == ImsSipClient.CallState.INCOMING_RINGING &&
+                reason.contains("挂断")
             uiState = uiState.copy(activeCall = null, callMinimized = false, isMuted = false, isSpeakerOn = false)
-            Toast.makeText(this, "通话结束：$reason", Toast.LENGTH_SHORT).show()
+            if (!wasSilentReject && resumed) {
+                viewModel.showGlassBanner("通话结束：$reason")
+            }
         }
     }
 
@@ -771,15 +777,15 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         if (uiState.activeBusyTask != null) return
         when (val status = ShizukuAidDiscovery.checkStatus()) {
             ShizukuAidDiscovery.Status.NotRunning -> {
-                Toast.makeText(this, "Shizuku 未运行，请先在 Shizuku 中启动无线调试服务", Toast.LENGTH_LONG).show()
+                viewModel.showGlassBanner("Shizuku 未运行，请先在 Shizuku 中启动无线调试服务")
             }
             ShizukuAidDiscovery.Status.PermissionRequired -> {
                 runCatching { ShizukuAidDiscovery.requestPermission() }.onFailure {
-                    Toast.makeText(this, "请求 Shizuku 权限失败：${it.message}", Toast.LENGTH_LONG).show()
+                    viewModel.showGlassBanner("请求 Shizuku 权限失败：${it.message}")
                 }
             }
             is ShizukuAidDiscovery.Status.Error -> {
-                Toast.makeText(this, status.message, Toast.LENGTH_LONG).show()
+                viewModel.showGlassBanner(status.message)
             }
             ShizukuAidDiscovery.Status.Ready -> executeShizukuAidDiscovery()
         }
@@ -800,7 +806,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                     }
                     is ShizukuAidDiscovery.QueryResult.Failure -> {
                         VoWiFiForegroundService.appendGlobalLog("⚠️ Shizuku 读取 AID 失败：${result.message}")
-                        Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                        viewModel.showGlassBanner(result.message)
                     }
                 }
             }
@@ -820,7 +826,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                 if (slot.isimAid.isNotBlank()) append("，ISIM=${slot.isimAid}")
             }
         )
-        Toast.makeText(this, "已填入 ${slot.displayLabel} 完整 AID", Toast.LENGTH_SHORT).show()
+        viewModel.showGlassBanner("已填入 ${slot.displayLabel} 完整 AID")
         if (!viewModel.initialProfileReadDone && VoWiFiForegroundService.currentState == VoWiFiForegroundService.ConnState.OFFLINE) {
             val isUsb = UsimClientFactory.isUsbMode(uiState.config.readerMode)
             if (!isUsb || uiState.usbReaderAuthorized) {
@@ -871,7 +877,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         val readers = UsbCcidDeviceDetector.findReaders(this)
         val first = readers.firstOrNull()
         if (first == null) {
-            Toast.makeText(this, "未检测到 USB CCID 读卡器，请先开启手机 OTG 开关并插好读卡器", Toast.LENGTH_LONG).show()
+            viewModel.showGlassBanner("未检测到 USB CCID 读卡器，请先开启 OTG 并插好读卡器")
             return
         }
         if (first.hasPermission) {
@@ -884,14 +890,14 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     private fun runReadProfile() {
         if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.OFFLINE) {
-            Toast.makeText(this, "服务在线中，请先断开再单独读卡", Toast.LENGTH_SHORT).show()
+            viewModel.showGlassBanner("服务在线中，请先断开再单独读卡")
             return
         }
         val cfg = uiState.config
         val mode = UsimClientFactory.normalizeReaderMode(cfg.readerMode)
         val isUsb = UsimClientFactory.isUsbMode(mode)
         val appContext = applicationContext
-        val started = runSerializedCardTask(busyTask = ConfigBusyTask.READ_CARD, busyToast = null) { isCancelled ->
+        val started = runSerializedCardTask(busyTask = ConfigBusyTask.READ_CARD, busyNotice = null) { isCancelled ->
             try {
                 UsimClientFactory.create(appContext, mode).use { usim ->
                     if (isCancelled()) return@runSerializedCardTask
@@ -957,7 +963,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     private fun runTestEpdg() {
         if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.OFFLINE) {
-            Toast.makeText(this, "请先断开在线服务再测试 ePDG", Toast.LENGTH_SHORT).show()
+            viewModel.showGlassBanner("请先断开在线服务再测试 ePDG")
             return
         }
         val cfg = uiState.config
@@ -1051,7 +1057,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     private fun runFullProbe() {
         if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.OFFLINE) {
-            Toast.makeText(this, "请先断开在线服务再执行诊断", Toast.LENGTH_SHORT).show()
+            viewModel.showGlassBanner("请先断开在线服务再执行诊断")
             return
         }
         val cfg = uiState.config
@@ -1078,7 +1084,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
 
     private fun runTestEnvelope(plmn: String) {
         if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.OFFLINE) {
-            Toast.makeText(this, "请先断开在线服务再切换多 IMSI", Toast.LENGTH_SHORT).show()
+            viewModel.showGlassBanner("请先断开在线服务再切换多 IMSI")
             return
         }
         val cfg = uiState.config

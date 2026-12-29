@@ -3,7 +3,6 @@ package com.furwolf.openvowifi.ui.screens
 import android.content.ClipboardManager
 import android.content.Context
 import android.view.HapticFeedbackConstants
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -505,6 +504,7 @@ fun SmsFloatingSheet(
     onSendSms: (peer: String, text: String) -> Boolean,
     onCallPeer: (String) -> Unit,
     onCopyText: (String, String, Boolean) -> Unit,
+    onShowNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val glass = LiquidGlassTheme.colors
@@ -571,7 +571,7 @@ fun SmsFloatingSheet(
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) {
-            Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+            onShowNotice("剪贴板为空")
             return
         }
         recipientInput = text
@@ -583,7 +583,7 @@ fun SmsFloatingSheet(
         val body = draft.trim()
         val targetPeer = if (composeMode) recipientInput.trim() else chatPeer.orEmpty().trim()
         if (targetPeer.isEmpty()) {
-            Toast.makeText(context, "请先输入收件人号码", Toast.LENGTH_SHORT).show()
+            onShowNotice("请先输入收件人号码")
             runCatching { recipientFocus.requestFocus() }
             return
         }
