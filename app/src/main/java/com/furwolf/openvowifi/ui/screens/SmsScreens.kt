@@ -55,7 +55,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.MarkChatRead
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -1580,26 +1579,18 @@ private fun LiquidChatBubble(
                 modifier = Modifier.padding(horizontal = 4.dp)
             ) {
                 Text(
-                    text = formatSmsTime(msg.timestampMs),
+                    text = if (isOut) "${formatSmsTime(msg.timestampMs)} · " else formatSmsTime(msg.timestampMs),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontSize = 11.sp,
                     color = glass.muted
                 )
                 if (isOut) {
-                    Spacer(Modifier.width(5.dp))
-                    val (icon, label, tint) = when (msg.status) {
-                        SmsRepository.STATUS_SENDING -> Triple(Icons.Rounded.Schedule, "发送中", glass.muted)
-                        SmsRepository.STATUS_ACCEPTED -> Triple(Icons.Rounded.Check, "已提交", glass.muted)
-                        SmsRepository.STATUS_DELIVERED -> Triple(Icons.Rounded.Check, "已发送", glass.accent)
-                        else -> Triple(Icons.Rounded.Check, msg.status, glass.muted)
+                    val (label, tint) = when (msg.status) {
+                        SmsRepository.STATUS_SENDING -> "发送中" to glass.muted
+                        SmsRepository.STATUS_ACCEPTED -> "已提交" to glass.muted
+                        SmsRepository.STATUS_DELIVERED -> "已发送" to glass.accent
+                        else -> msg.status to glass.muted
                     }
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = tint,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Spacer(Modifier.width(2.dp))
                     Text(
                         text = label,
                         fontSize = 11.sp,
