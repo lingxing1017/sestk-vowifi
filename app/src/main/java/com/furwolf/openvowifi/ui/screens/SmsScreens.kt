@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -1044,13 +1045,17 @@ private fun SelectableBubbleText(
     val glass = LiquidGlassTheme.colors
     val view = LocalView.current
     val density = LocalDensity.current
+    // 常态 Text 与选区态 BasicTextField 严格共用同一 TextStyle，避免字体/字距/基线跳变
+    val sharedTextStyle = LocalTextStyle.current.copy(
+        fontSize = 13.5.sp,
+        lineHeight = 20.sp,
+        color = textColor
+    )
 
     if (!isSelecting) {
         Text(
             text = body,
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            color = textColor
+            style = sharedTextStyle
         )
         return
     }
@@ -1075,7 +1080,13 @@ private fun SelectableBubbleText(
         )
     }
 
+    // 隐形 Text 锁死常态气泡精确宽高，BasicTextField 用 matchParentSize() 像素级叠合，零尺寸跳动
     Box {
+        Text(
+            text = body,
+            style = sharedTextStyle,
+            modifier = Modifier.alpha(0f)
+        )
         CompositionLocalProvider(
             LocalTextToolbar provides NoOpTextToolbar,
             LocalTextSelectionColors provides selectionColors
@@ -1087,13 +1098,11 @@ private fun SelectableBubbleText(
                     tfv = updated.copy(text = body)
                 },
                 readOnly = true,
-                textStyle = TextStyle(
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                    color = textColor
-                ),
+                textStyle = sharedTextStyle,
                 cursorBrush = SolidColor(Color.Transparent),
-                modifier = Modifier.focusRequester(focusRequester)
+                modifier = Modifier
+                    .matchParentSize()
+                    .focusRequester(focusRequester)
             )
         }
 
