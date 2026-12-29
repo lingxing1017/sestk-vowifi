@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.furwolf.openvowifi.ike.Socks5ProxyConfig
+import com.furwolf.openvowifi.sim.OmapiSlotSelector
 import com.furwolf.openvowifi.sim.UsimClientFactory
 
 data class SmsMessageEntity(
@@ -37,6 +38,7 @@ data class VoWiFiConfig(
     val usimAidOverride: String = "",
     val isimAidOverride: String = "",
     val readerMode: String = UsimClientFactory.READER_MODE_OMAPI,
+    val preferredSimReader: String = "",
     val socks5Enabled: Boolean = false,
     val socks5Host: String = "",
     val socks5Port: String = "",
@@ -330,6 +332,7 @@ class SmsRepository private constructor(context: Context) : SQLiteOpenHelper(
         usimAidOverride = prefs.getString("usim_aid_override", "") ?: "",
         isimAidOverride = prefs.getString("isim_aid_override", "") ?: "",
         readerMode = UsimClientFactory.normalizeReaderMode(prefs.getString("reader_mode", UsimClientFactory.READER_MODE_OMAPI)),
+        preferredSimReader = OmapiSlotSelector.normalizeReaderName(prefs.getString("preferred_sim_reader", "")),
         socks5Enabled = prefs.getBoolean("socks5_enabled", false),
         socks5Host = prefs.getString("socks5_host", "") ?: "",
         socks5Port = prefs.getString("socks5_port", "") ?: "",
@@ -348,6 +351,7 @@ class SmsRepository private constructor(context: Context) : SQLiteOpenHelper(
             .putString("usim_aid_override", cfg.usimAidOverride.trim())
             .putString("isim_aid_override", cfg.isimAidOverride.trim())
             .putString("reader_mode", UsimClientFactory.normalizeReaderMode(cfg.readerMode))
+            .putString("preferred_sim_reader", OmapiSlotSelector.normalizeReaderName(cfg.preferredSimReader))
             .putBoolean("socks5_enabled", cfg.socks5Enabled)
             .putString("socks5_host", Socks5ProxyConfig.normalizeHost(cfg.socks5Host))
             .putString("socks5_port", cfg.socks5Port.trim())

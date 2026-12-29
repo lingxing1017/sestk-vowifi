@@ -64,9 +64,55 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
         private set
     override var matchedIsimAid: String = ""
         private set
+    override var lastConnectFailure: UsimConnectFailure = UsimConnectFailure.NONE
+        private set
+
+    companion object {
+        private const val PREFS_NAME = "vowifi_aid_cache"
+
+        /**
+         * 轻量枚举当前在位的 SIM / UICC OMAPI Reader，不打开 Session，不发 APDU。
+         * 返回 null 表示 OMAPI SEService 连接超时或不可用。
+         */
+        fun listPresentSimReaders(context: Context): List<String>? {
+            val latch = CountDownLatch(1)
+            val exec = Executors.newSingleThreadExecutor()
+            var svc: SEService? = null
+            return try {
+                svc = SEService(context.applicationContext, exec) { latch.countDown() }
+                if (!latch.await(5, TimeUnit.SECONDS) || !svc.isConnected) {
+                    null
+                } else {
+                    svc.readers
+                        .filter { r -> r.isSecureElementPresent && OmapiSlotSelector.isSimReaderName(r.name) }
+                        .map { it.name }
+                }
+            } catch (_: Throwable) {
+                null
+            } finally {
+                try { svc?.shutdown() } catch (_: Throwable) {}
+                try { exec.shutdownNow() } catch (_: Throwable) {}
+            }
+        }
+
+        fun loadSlotHint(context: Context, readerName: String): String {
+            val key = OmapiSlotSelector.normalizeReaderName(readerName)
+            if (key.isEmpty()) return ""
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getString("${key}_slot_hint", "") ?: ""
+        }
+
+        fun saveSlotHint(context: Context, readerName: String, hint: String) {
+            val key = OmapiSlotSelector.normalizeReaderName(readerName)
+            val clean = hint.trim()
+            if (key.isEmpty() || clean.isEmpty()) return
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putString("${key}_slot_hint", clean).apply()
+        }
+    }
 
     private val aidCachePrefs =
-        context.applicationContext.getSharedPreferences("vowifi_aid_cache", Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun loadCachedAid(readerName: String, kind: String): String =
         aidCachePrefs.getString("${readerName.uppercase()}_$kind", "") ?: ""
@@ -85,6 +131,7 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
         log: (String) -> Unit
     ): Boolean {
         close()
+        lastConnectFailure = UsimConnectFailure.NONE
         if (usimAidOverride.isNotBlank() && SimAidResolver.parseValidAidHex(usimAidOverride) == null) {
             log("⚠️ 自定义 USIM AID 格式无效（需为 10~32 位十六进制），已忽略并改用自动匹配")
         }
@@ -102,25 +149,35 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
         if (!latch.await(5, TimeUnit.SECONDS) || !svc.isConnected) {
             log("❌ OMAPI SEService 连接超时")
             close()
+            lastConnectFailure = UsimConnectFailure.READER_UNAVAILABLE
             return false
         }
 
         val simReaders = svc.readers.filter { r ->
-            r.isSecureElementPresent &&
-                (r.name.startsWith("SIM", ignoreCase = true) || r.name.startsWith("UICC", ignoreCase = true))
+            r.isSecureElementPresent && OmapiSlotSelector.isSimReaderName(r.name)
         }
 
-        if (simReaders.isEmpty()) {
-            log("❌ 未发现在位的 SIM OMAPI Reader")
+        val selection = OmapiSlotSelector.selectCandidateReaders(
+            presentReaders = simReaders.map { it.name },
+            preferredReader = preferredReader
+        )
+        if (selection.missingPreferred) {
+            val targetLabel = OmapiSlotSelector.formatSlotWithReader(preferredReader)
+            log("❌ 未检测到指定卡槽 $targetLabel")
             close()
+            lastConnectFailure = UsimConnectFailure.PREFERRED_SLOT_ABSENT
             return false
         }
 
-        val orderedReaders = if (!preferredReader.isNullOrBlank()) {
-            simReaders.sortedByDescending { it.name.equals(preferredReader, ignoreCase = true) }
-        } else {
-            simReaders
+        if (simReaders.isEmpty()) {
+            log("❌ 未发现可用的 SIM OMAPI Reader")
+            close()
+            lastConnectFailure = UsimConnectFailure.READER_UNAVAILABLE
+            return false
         }
+
+        val readerByName = simReaders.associateBy { it.name }
+        val orderedReaders = selection.readersToTry.mapNotNull { readerByName[it] }
 
         for (reader in orderedReaders) {
             var sess: Session? = null
@@ -233,6 +290,7 @@ class OmapiUsimClient(private val context: Context) : UsimClient {
         }
 
         close()
+        lastConnectFailure = UsimConnectFailure.CHANNEL_OPEN_FAILED
         return false
     }
 

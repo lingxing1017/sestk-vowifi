@@ -11,6 +11,8 @@ interface UsimClient : Closeable {
     val activeReaderName: String
     val matchedUsimAid: String
     val matchedIsimAid: String
+    val lastConnectFailure: UsimConnectFailure
+        get() = UsimConnectFailure.NONE
 
     fun connect(
         preferredReader: String? = null,
