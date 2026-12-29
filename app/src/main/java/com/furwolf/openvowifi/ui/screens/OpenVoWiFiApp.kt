@@ -451,6 +451,7 @@ fun OpenVoWiFiApp(
                                         onRequestNotifPermission = actions::onRequestNotifPermission,
                                         onOpenChat = actions::onOpenChat,
                                         onMarkConversationRead = actions::onMarkConversationRead,
+                                        onCallPeer = actions::onPlaceCall,
                                         onDeleteConversation = actions::onDeleteConversation,
                                         onCopyText = actions::onCopyText
                                     )

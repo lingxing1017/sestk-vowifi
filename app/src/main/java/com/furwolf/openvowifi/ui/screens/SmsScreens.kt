@@ -125,6 +125,13 @@ import java.util.Locale
 
 private fun formatSmsTime(tsMs: Long): String = RelativeTimeFormatter.format(tsMs)
 
+internal fun isDialablePeer(peer: String): Boolean {
+    val trimmed = peer.trim()
+    return trimmed.isNotEmpty() &&
+        trimmed.any { it.isDigit() } &&
+        trimmed.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')', '*', '#') }
+}
+
 internal object SmsPeerMatcher {
     fun normalizeKey(raw: String): String =
         raw.trim().replace(Regex("[\\s\\-()]"), "").lowercase(Locale.ROOT)
@@ -194,6 +201,7 @@ fun SmsInboxScreen(
     onRequestNotifPermission: () -> Unit,
     onOpenChat: (String) -> Unit,
     onMarkConversationRead: (String) -> Unit = {},
+    onCallPeer: (String) -> Unit = {},
     onDeleteConversation: (String) -> Unit,
     onCopyText: (String, String, Boolean) -> Unit
 ) {
@@ -316,7 +324,10 @@ fun SmsInboxScreen(
                             conv = conv,
                             draftText = drafts[conv.peer].orEmpty(),
                             onClick = { onOpenChat(conv.peer) },
-                            onLongClick = { pendingDeletePeer = conv.peer },
+                            onMarkRead = { onMarkConversationRead(conv.peer) },
+                            onCallPeer = { onCallPeer(conv.peer) },
+                            onCopyPeer = { onCopyText("号码", conv.peer, true) },
+                            onRequestDelete = { pendingDeletePeer = conv.peer },
                             onCopyOtp = { otp ->
                                 onCopyText("验证码", otp, false)
                                 if (conv.unreadCount > 0) {
@@ -384,29 +395,39 @@ private fun ConversationGlassCard(
     conv: ConversationSummary,
     draftText: String,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onMarkRead: () -> Unit,
+    onCallPeer: () -> Unit,
+    onCopyPeer: () -> Unit,
+    onRequestDelete: () -> Unit,
     onCopyOtp: (String) -> Unit
 ) {
     val glass = LiquidGlassTheme.colors
     val view = LocalView.current
+    val density = LocalDensity.current
+    var showMenu by remember(conv.peer) { mutableStateOf(false) }
     val otp = remember(conv.peer, conv.lastBody, conv.lastIsOutgoing) {
         if (!conv.lastIsOutgoing) Sms3gppCodec.extractOtpCode(conv.lastBody) else null
     }
+    val canDial = remember(conv.peer) { isDialablePeer(conv.peer) }
 
     val cardInteraction = remember { MutableInteractionSource() }
-    GlassCard(
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .pressScale(cardInteraction)
-            .clip(RoundedCornerShape(22.dp))
-            .combinedClickable(
-                interactionSource = cardInteraction,
-                indication = null,
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-    ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        GlassCard(
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .pressScale(cardInteraction)
+                .clip(RoundedCornerShape(22.dp))
+                .combinedClickable(
+                    interactionSource = cardInteraction,
+                    indication = null,
+                    onClick = onClick,
+                    onLongClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        showMenu = true
+                    }
+                )
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -554,6 +575,98 @@ private fun ConversationGlassCard(
                 }
             }
         }
+        }
+
+        // 与电话页一致的紧凑 112dp 就近玻璃浮窗（标为已读 / 拨打电话 / 复制号码 / 删除会话）
+        if (showMenu) {
+            val yOffPx = with(density) { 4.dp.roundToPx() }
+            Popup(
+                alignment = Alignment.BottomEnd,
+                offset = IntOffset(0, yOffPx),
+                onDismissRequest = { showMenu = false },
+                properties = PopupProperties(focusable = true)
+            ) {
+                GlassCard(
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = glass.glassDialog,
+                    shadowElevation = 16.dp,
+                    modifier = Modifier.width(112.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (conv.unreadCount > 0) {
+                            SmsPopoverMenuItem(
+                                label = "标为已读",
+                                color = glass.fg,
+                                onClick = {
+                                    showMenu = false
+                                    onMarkRead()
+                                }
+                            )
+                        }
+                        if (canDial) {
+                            SmsPopoverMenuItem(
+                                label = "拨打电话",
+                                color = glass.fg,
+                                onClick = {
+                                    showMenu = false
+                                    onCallPeer()
+                                }
+                            )
+                        }
+                        SmsPopoverMenuItem(
+                            label = "复制号码",
+                            color = glass.fg,
+                            onClick = {
+                                showMenu = false
+                                onCopyPeer()
+                            }
+                        )
+                        SmsPopoverMenuItem(
+                            label = "删除会话",
+                            color = glass.dangerOnSoft,
+                            onClick = {
+                                showMenu = false
+                                onRequestDelete()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmsPopoverMenuItem(
+    label: String,
+    color: Color,
+    onClick: () -> Unit
+) {
+    val glass = LiquidGlassTheme.colors
+    val view = LocalView.current
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(glass.glassInput)
+            .clickable {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -1384,7 +1497,7 @@ private fun LiquidChatBubble(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = if (bubbleOtpCopied) "已复制" else "复制验证码 $otp",
+                                text = if (bubbleOtpCopied) "已复制" else otp,
                                 fontFamily = if (bubbleOtpCopied) FontFamily.Default else FontFamily.Monospace,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
