@@ -6,7 +6,6 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -18,7 +17,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -69,7 +67,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,10 +103,10 @@ import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
 import com.furwolf.openvowifi.ui.theme.computeTouchAnchoredOffset
+import com.furwolf.openvowifi.ui.theme.listCardTouch
 import com.furwolf.openvowifi.ui.theme.pressScale
 import com.furwolf.openvowifi.ui.theme.rememberSheetDragDismissState
 import com.furwolf.openvowifi.ui.theme.sheetDragHandle
-import com.furwolf.openvowifi.ui.theme.smoothCardPress
 import java.util.Locale
 import kotlin.math.abs
 
@@ -715,17 +712,6 @@ private fun CallLogGlassCard(
     var showMenu by remember(item.id) { mutableStateOf(false) }
     var menuOffset by remember(item.id) { mutableStateOf(IntOffset.Zero) }
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
-    var isPressed by remember(item.id) { mutableStateOf(false) }
-    val latestOnClick by rememberUpdatedState(onClick)
-    val pressHighlight by animateColorAsState(
-        targetValue = if (isPressed || showMenu) {
-            if (glass.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.24f)
-        } else {
-            Color.Transparent
-        },
-        animationSpec = tween(140),
-        label = "callLogHighlight"
-    )
     val isMissedOrFailed = item.status == CallLogRepository.STATUS_MISSED ||
         item.status == CallLogRepository.STATUS_FAILED
     val icon = when {
@@ -762,37 +748,27 @@ private fun CallLogGlassCard(
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .smoothCardPress(isPressed)
                 .clip(RoundedCornerShape(22.dp))
-                .pointerInput(item.id) {
-                    detectTapGestures(
-                        onPress = {
-                            isPressed = true
-                            try {
-                                tryAwaitRelease()
-                            } finally {
-                                isPressed = false
-                            }
-                        },
-                        onTap = { latestOnClick() },
-                        onLongPress = { offset ->
-                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            menuOffset = computeTouchAnchoredOffset(
-                                touchOffset = offset,
-                                containerSize = cardSize,
-                                menuWidthPx = with(density) { 112.dp.roundToPx() },
-                                edgeMarginPx = with(density) { 8.dp.roundToPx() },
-                                yGapPx = with(density) { 10.dp.roundToPx() }
-                            )
-                            showMenu = true
-                        }
-                    )
-                }
+                .listCardTouch(
+                    key = item.id,
+                    rippleColor = glass.fg,
+                    onTap = onClick,
+                    onLongPress = { offset ->
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        menuOffset = computeTouchAnchoredOffset(
+                            touchOffset = offset,
+                            containerSize = cardSize,
+                            menuWidthPx = with(density) { 112.dp.roundToPx() },
+                            edgeMarginPx = with(density) { 8.dp.roundToPx() },
+                            yGapPx = with(density) { 10.dp.roundToPx() }
+                        )
+                        showMenu = true
+                    }
+                )
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(pressHighlight)
                     .padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)

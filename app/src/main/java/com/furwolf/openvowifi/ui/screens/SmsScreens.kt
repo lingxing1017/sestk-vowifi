@@ -4,15 +4,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -121,9 +118,9 @@ import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
 import com.furwolf.openvowifi.ui.theme.computeTouchAnchoredOffset
+import com.furwolf.openvowifi.ui.theme.listCardTouch
 import com.furwolf.openvowifi.ui.theme.rememberSheetDragDismissState
 import com.furwolf.openvowifi.ui.theme.sheetDragHandle
-import com.furwolf.openvowifi.ui.theme.smoothCardPress
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.Locale
@@ -412,21 +409,10 @@ private fun ConversationGlassCard(
     var showMenu by remember(conv.peer) { mutableStateOf(false) }
     var menuOffset by remember(conv.peer) { mutableStateOf(IntOffset.Zero) }
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
-    var isPressed by remember(conv.peer) { mutableStateOf(false) }
     val otp = remember(conv.peer, conv.lastBody, conv.lastIsOutgoing) {
         if (!conv.lastIsOutgoing) Sms3gppCodec.extractOtpCode(conv.lastBody) else null
     }
     val canDial = remember(conv.peer) { isDialablePeer(conv.peer) }
-    val latestOnClick by rememberUpdatedState(onClick)
-    val pressHighlight by animateColorAsState(
-        targetValue = if (isPressed || showMenu) {
-            if (glass.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.24f)
-        } else {
-            Color.Transparent
-        },
-        animationSpec = tween(140),
-        label = "smsCardHighlight"
-    )
 
     Box(
         modifier = Modifier
@@ -437,37 +423,27 @@ private fun ConversationGlassCard(
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .smoothCardPress(isPressed)
                 .clip(RoundedCornerShape(22.dp))
-                .pointerInput(conv.peer) {
-                    detectTapGestures(
-                        onPress = {
-                            isPressed = true
-                            try {
-                                tryAwaitRelease()
-                            } finally {
-                                isPressed = false
-                            }
-                        },
-                        onTap = { latestOnClick() },
-                        onLongPress = { offset ->
-                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            menuOffset = computeTouchAnchoredOffset(
-                                touchOffset = offset,
-                                containerSize = cardSize,
-                                menuWidthPx = with(density) { 112.dp.roundToPx() },
-                                edgeMarginPx = with(density) { 8.dp.roundToPx() },
-                                yGapPx = with(density) { 10.dp.roundToPx() }
-                            )
-                            showMenu = true
-                        }
-                    )
-                }
+                .listCardTouch(
+                    key = conv.peer,
+                    rippleColor = glass.fg,
+                    onTap = onClick,
+                    onLongPress = { offset ->
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        menuOffset = computeTouchAnchoredOffset(
+                            touchOffset = offset,
+                            containerSize = cardSize,
+                            menuWidthPx = with(density) { 112.dp.roundToPx() },
+                            edgeMarginPx = with(density) { 8.dp.roundToPx() },
+                            yGapPx = with(density) { 10.dp.roundToPx() }
+                        )
+                        showMenu = true
+                    }
+                )
         ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(pressHighlight)
                 .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)

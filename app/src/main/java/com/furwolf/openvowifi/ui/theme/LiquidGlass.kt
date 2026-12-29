@@ -16,8 +16,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -31,8 +34,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Surface
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -76,6 +81,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -564,20 +570,66 @@ fun Modifier.pressScale(
     }
 }
 
-fun Modifier.smoothCardPress(
-    pressed: Boolean,
-    pressedScale: Float = 0.99f
+/**
+ * 列表卡片单击 + 长按手势与原生边界水波纹（80ms 滚动保护，避免滑动列表误触闪动，
+ * 长按弹出浮窗及点空白关闭时卡片本体保持静止，不叠加白闪或缩放回弹）。
+ */
+fun Modifier.listCardTouch(
+    key: Any?,
+    rippleColor: Color,
+    onTap: () -> Unit,
+    onLongPress: (Offset) -> Unit
 ): Modifier = composed {
-    val reducedMotion = rememberReducedMotion()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.96f, stiffness = 300f),
-        label = "smoothCardPress"
-    )
-    this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+    val interactionSource = remember(key) { MutableInteractionSource() }
+    val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
+    val scope = rememberCoroutineScope()
+    val activePress = remember(key) { mutableStateOf<PressInteraction.Press?>(null) }
+
+    DisposableEffect(interactionSource) {
+        onDispose {
+            activePress.value?.let { press ->
+                interactionSource.tryEmit(PressInteraction.Cancel(press))
+                activePress.value = null
+            }
+        }
     }
+
+    this
+        .indication(
+            interactionSource = interactionSource,
+            indication = ripple(bounded = true, color = rippleColor)
+        )
+        .pointerInput(key) {
+            detectTapGestures(
+                onPress = { pressOffset ->
+                    val press = PressInteraction.Press(pressOffset)
+                    val delayJob = scope.launch {
+                        delay(80L)
+                        activePress.value = press
+                        interactionSource.tryEmit(press)
+                    }
+                    val released = try {
+                        tryAwaitRelease()
+                    } finally {
+                        delayJob.cancel()
+                    }
+                    val emitted = activePress.value
+                    if (emitted != null) {
+                        activePress.value = null
+                        interactionSource.tryEmit(
+                            if (released) PressInteraction.Release(emitted)
+                            else PressInteraction.Cancel(emitted)
+                        )
+                    } else if (released) {
+                        interactionSource.tryEmit(press)
+                        interactionSource.tryEmit(PressInteraction.Release(press))
+                    }
+                },
+                onTap = { latestOnTap() },
+                onLongPress = { offset -> latestOnLongPress(offset) }
+            )
+        }
 }
 
 fun computeTouchAnchoredOffset(
@@ -606,7 +658,7 @@ fun AnimatedGlassPopoverCard(
         if (reducedMotion) {
             progress.snapTo(1f)
         } else {
-            progress.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 560f))
+            progress.animateTo(1f, spring(dampingRatio = 0.92f, stiffness = 620f))
         }
     }
     val p = progress.value
@@ -615,7 +667,7 @@ fun AnimatedGlassPopoverCard(
         containerColor = glass.glassDialog,
         shadowElevation = 16.dp,
         modifier = modifier.graphicsLayer {
-            val s = 0.90f + 0.10f * p
+            val s = 0.92f + 0.08f * p
             scaleX = s
             scaleY = s
             alpha = p.coerceIn(0f, 1f)
