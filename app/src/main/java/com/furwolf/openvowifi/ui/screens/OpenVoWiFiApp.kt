@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -566,6 +567,14 @@ fun OpenVoWiFiApp(
                 showDialpadSheet -> "收起拨号盘"
                 else -> "打开拨号盘"
             }
+            val fabDragY = remember { Animatable(0f) }
+            LaunchedEffect(showDialpadSheet, dialpadDragOffsetPx, predictiveShiftPx) {
+                if (showDialpadSheet) {
+                    fabDragY.snapTo(dialpadDragOffsetPx + predictiveShiftPx)
+                } else if (fabDragY.value != 0f) {
+                    fabDragY.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 420f))
+                }
+            }
             LiquidGlassFab(
                 visible = fabVisible,
                 icon = fabIcon,
@@ -584,9 +593,7 @@ fun OpenVoWiFiApp(
                     .navigationBarsPadding()
                     .padding(end = fabEndPad, bottom = fabBottomPad)
                     .graphicsLayer {
-                        if (showDialpadSheet) {
-                            translationY = dialpadDragOffsetPx + predictiveShiftPx
-                        }
+                        translationY = fabDragY.value
                     }
             )
 

@@ -570,16 +570,22 @@ class SheetDragDismissState(
     private val onDismiss: () -> Unit
 ) {
     private val animatable = Animatable(0f)
+    private var dragTarget = 0f
+    private var dismissing = false
     val offsetYPx: Float get() = animatable.value
 
     fun dragBy(deltaY: Float) {
-        val next = (animatable.value + deltaY).coerceAtLeast(0f)
-        scope.launch { animatable.snapTo(next) }
+        if (dismissing) return
+        dragTarget = (dragTarget + deltaY).coerceAtLeast(0f)
+        val target = dragTarget
+        scope.launch { animatable.snapTo(target) }
     }
 
     fun endDrag() {
-        if (animatable.value >= thresholdPx) {
-            scope.launch { animatable.snapTo(0f) }
+        if (dismissing) return
+        if (dragTarget >= thresholdPx) {
+            // 保留松手瞬间的偏移量，由 AnimatedVisibility exit 动画顺势向下滑出，杜绝先弹回 0 再消失
+            dismissing = true
             onDismiss()
         } else {
             cancelDrag()
@@ -587,12 +593,16 @@ class SheetDragDismissState(
     }
 
     fun cancelDrag() {
+        if (dismissing) return
+        dragTarget = 0f
         scope.launch {
             animatable.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 480f))
         }
     }
 
     fun resetImmediate() {
+        dismissing = false
+        dragTarget = 0f
         scope.launch { animatable.snapTo(0f) }
     }
 }
