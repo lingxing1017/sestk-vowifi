@@ -25,7 +25,7 @@ class OpenVoWiFiViewModel : ViewModel() {
             if (UsimClientFactory.isUsbMode(mode)) {
                 "点击下方「读取 USB 卡」查看 USB CCID 读卡器内的 SIM / eSIM 信息"
             } else {
-                "点击下方「读取当前卡」查看当前激活的 SIM / eSIM 信息"
+                "点击下方「读取卡槽」查看卡槽内的 SIM / eSIM 信息"
             }
 
         fun defaultCardInfoByMode(): Map<String, String> = mapOf(

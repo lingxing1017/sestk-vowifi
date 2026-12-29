@@ -87,7 +87,9 @@ import androidx.compose.ui.unit.sp
 import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
+import com.furwolf.openvowifi.sim.AvailableOmapiSlot
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
+import com.furwolf.openvowifi.sim.OmapiSlotSelector
 import com.furwolf.openvowifi.sim.SimAidResolver
 import com.furwolf.openvowifi.sim.UsimClientFactory
 import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
@@ -103,6 +105,8 @@ fun ConfigScreen(
     state: OpenVoWiFiUiState,
     onUpdateConfig: (VoWiFiConfig, Boolean) -> Unit,
     onReadCard: () -> Unit,
+    onSelectOmapiSlot: (AvailableOmapiSlot) -> Unit = {},
+    onDismissOmapiSlotPicker: () -> Unit = {},
     onRefreshUsbReader: () -> Unit,
     onDiscoverAidViaShizuku: () -> Unit,
     onApplyDiscoveredSlotAids: (DiscoveredSlotAids) -> Unit,
@@ -359,7 +363,7 @@ fun ConfigScreen(
                         val readSelfBusy = activeBusy == ConfigBusyTask.READ_CARD
                         val readEnabled = readSelfBusy || (!isAnyBusy && (if (isUsbMode) canReadUsb else canRunDiagnostics))
                         GlassPillButton(
-                            label = if (isUsbMode) "读取 USB 卡" else "读取当前卡",
+                            label = if (isUsbMode) "读取 USB 卡" else "读取卡槽",
                             primary = true,
                             enabled = readEnabled,
                             busyCancelling = readSelfBusy,
@@ -979,9 +983,19 @@ fun ConfigScreen(
             }
         )
     }
+    val currentOmapiReader = config.preferredSimReader.ifBlank { state.activeOmapiReader }
+    if (state.availableOmapiSlots.isNotEmpty()) {
+        SelectSimSlotDialog(
+            slots = state.availableOmapiSlots,
+            currentReader = currentOmapiReader,
+            onSelect = onSelectOmapiSlot,
+            onDismiss = onDismissOmapiSlotPicker
+        )
+    }
     if (state.discoveredSlotAids.isNotEmpty()) {
         DiscoveredSlotAidDialog(
             slots = state.discoveredSlotAids,
+            currentReader = currentOmapiReader,
             onSelect = onApplyDiscoveredSlotAids,
             onDismiss = onDismissDiscoveredSlotAids
         )
@@ -1814,15 +1828,17 @@ private fun HelpNote(title: String, text: String) {
 }
 
 @Composable
-private fun DiscoveredSlotAidDialog(
-    slots: List<DiscoveredSlotAids>,
-    onSelect: (DiscoveredSlotAids) -> Unit,
+private fun SelectSimSlotDialog(
+    slots: List<AvailableOmapiSlot>,
+    currentReader: String,
+    onSelect: (AvailableOmapiSlot) -> Unit,
     onDismiss: () -> Unit
 ) {
     val glass = LiquidGlassTheme.colors
+    val normalizedCurrent = OmapiSlotSelector.normalizeReaderName(currentReader)
     GlassDialog(onDismissRequest = onDismiss) {
         Text(
-            text = "选择要填入的卡槽 AID",
+            text = "选择卡槽",
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
             color = glass.fg
@@ -1835,22 +1851,167 @@ private fun DiscoveredSlotAidDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "通过 Shizuku 读取到多个在位卡槽，点选即可自动填入并重新读卡：",
+                text = "当前存在多个可用卡槽，请选择要使用的卡槽",
                 fontSize = 12.sp,
                 color = glass.muted
             )
             for (slot in slots) {
+                val isCurrent = normalizedCurrent.isNotEmpty() &&
+                    slot.readerName.equals(normalizedCurrent, ignoreCase = true)
+                val borderColor = if (isCurrent) glass.accent else glass.rimSubtle
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(glass.glassInput)
+                        .border(BorderStroke(1.dp, borderColor), RoundedCornerShape(16.dp))
+                        .clickable { onSelect(slot) }
+                        .padding(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = slot.displayLabel,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = glass.fg
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(glass.rimSubtle)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = slot.readerName,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Medium,
+                                    color = glass.muted
+                                )
+                            }
+                        }
+                        Text(
+                            text = slot.cachedHint.ifBlank { "点击读取" },
+                            fontSize = 12.sp,
+                            color = glass.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isCurrent) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(glass.accentSoft)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "当前",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = glass.accentOnSoft
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = glass.muted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = glass.muted, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoveredSlotAidDialog(
+    slots: List<DiscoveredSlotAids>,
+    currentReader: String,
+    onSelect: (DiscoveredSlotAids) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val glass = LiquidGlassTheme.colors
+    val currentSlotNum = OmapiSlotSelector.slotNumberForReader(currentReader)
+    GlassDialog(onDismissRequest = onDismiss) {
+        Text(
+            text = "选择 AID",
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = glass.fg
+        )
+        Spacer(Modifier.height(10.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "当前存在多个可用 AID，请选择要使用的 AID",
+                fontSize = 12.sp,
+                color = glass.muted
+            )
+            for (slot in slots) {
+                val isCurrent = currentSlotNum != null && (slot.slotIndex + 1) == currentSlotNum
+                val borderColor = if (isCurrent) glass.accent else glass.rimSubtle
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(glass.glassInput)
-                        .border(BorderStroke(1.dp, glass.rimSubtle), RoundedCornerShape(16.dp))
+                        .border(BorderStroke(1.dp, borderColor), RoundedCornerShape(16.dp))
                         .clickable { onSelect(slot) }
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(slot.displayLabel, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = glass.fg)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = slot.displayLabel,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = glass.fg,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isCurrent) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(glass.accentSoft)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "当前",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = glass.accentOnSoft
+                                )
+                            }
+                        }
+                    }
                     if (slot.usimAid.isNotBlank()) {
                         Text(
                             text = "USIM: ${slot.usimAid}",

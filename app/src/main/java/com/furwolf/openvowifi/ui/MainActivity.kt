@@ -1,6 +1,7 @@
 package com.furwolf.openvowifi.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -16,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.Settings
+import android.telephony.SubscriptionManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -30,11 +32,15 @@ import com.furwolf.openvowifi.ike.Socks5DnsResolver
 import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
+import com.furwolf.openvowifi.sim.AvailableOmapiSlot
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
+import com.furwolf.openvowifi.sim.OmapiSlotSelector
+import com.furwolf.openvowifi.sim.OmapiUsimClient
 import com.furwolf.openvowifi.sim.ShizukuAidDiscovery
 import com.furwolf.openvowifi.sim.SimProbeEngine
 import com.furwolf.openvowifi.sim.UsbCcidDeviceDetector
 import com.furwolf.openvowifi.sim.UsimClientFactory
+import com.furwolf.openvowifi.sim.UsimConnectFailure
 import com.furwolf.openvowifi.ui.screens.ConfigBusyTask
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiActions
 import com.furwolf.openvowifi.ui.screens.OpenVoWiFiApp
@@ -434,7 +440,26 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
 
         override fun onReadCard() {
-            ensureUsbPermissionOrRun { runReadProfile() }
+            if (UsimClientFactory.isUsbMode(uiState.config.readerMode)) {
+                ensureUsbPermissionOrRun { runReadProfile() }
+            } else {
+                requestOmapiSlotRead()
+            }
+        }
+
+        override fun onSelectOmapiSlot(slot: AvailableOmapiSlot) {
+            val reader = OmapiSlotSelector.normalizeReaderName(slot.readerName)
+            val nextCfg = uiState.config.copy(preferredSimReader = reader)
+            uiState = uiState.copy(
+                config = nextCfg,
+                availableOmapiSlots = emptyList()
+            )
+            repo.saveConfig(nextCfg)
+            runReadProfile(explicitReader = reader)
+        }
+
+        override fun onDismissOmapiSlotPicker() {
+            uiState = uiState.copy(availableOmapiSlots = emptyList())
         }
 
         override fun onRefreshUsbReader() {
@@ -541,7 +566,11 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         repo = SmsRepository.getInstance(this)
         callLogRepo = CallLogRepository.getInstance(this)
         if (!viewModel.configLoaded) {
-            uiState = uiState.copy(config = repo.loadConfig())
+            val loadedCfg = repo.loadConfig()
+            uiState = uiState.copy(
+                config = loadedCfg,
+                activeOmapiReader = loadedCfg.preferredSimReader
+            )
             viewModel.configLoaded = true
         }
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
@@ -629,7 +658,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                 statusText = statusText,
                 lastConnError = VoWiFiForegroundService.lastErrorText,
                 phoneLabel = phoneLabel,
-                learnedSmsc = VoWiFiForegroundService.currentLearnedSmsc
+                learnedSmsc = VoWiFiForegroundService.currentLearnedSmsc,
+                activeOmapiReader = VoWiFiForegroundService.currentActiveReader.ifBlank { uiState.activeOmapiReader }
             )
         }
     }
@@ -755,6 +785,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             lastConnError = VoWiFiForegroundService.lastErrorText,
             phoneLabel = VoWiFiForegroundService.currentPhoneLabel,
             learnedSmsc = VoWiFiForegroundService.currentLearnedSmsc,
+            activeOmapiReader = VoWiFiForegroundService.currentActiveReader.ifBlank { uiState.activeOmapiReader },
             activeCall = call,
             callMinimized = uiState.callMinimized && call != null && uiState.activeCall?.callId == call.callId,
             isMuted = svc?.isMuted() == true,
@@ -837,46 +868,67 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     }
 
     private fun executeShizukuAidDiscovery() {
-        runSerializedCardTask(busyTask = ConfigBusyTask.SHIZUKU_AID, useProbePool = true) { isCancelled ->
-            val result = ShizukuAidDiscovery.querySlotAids()
-            if (isCancelled()) return@runSerializedCardTask
-            runOnUiIfAlive {
-                when (result) {
-                    is ShizukuAidDiscovery.QueryResult.Success -> {
-                        if (result.slots.size == 1) {
-                            applyDiscoveredSlot(result.slots.first())
-                        } else {
-                            uiState = uiState.copy(discoveredSlotAids = result.slots)
+        var queryResult: ShizukuAidDiscovery.QueryResult? = null
+        val started = viewModel.startBusyTask(
+            task = ConfigBusyTask.SHIZUKU_AID,
+            useProbePool = true,
+            onFinishedOnWorker = { cancelled ->
+                val result = queryResult
+                runOnUiIfAlive {
+                    viewModel.clearBusyTaskIfFinished()
+                    if (cancelled || result == null) return@runOnUiIfAlive
+                    when (result) {
+                        is ShizukuAidDiscovery.QueryResult.Success -> {
+                            if (result.slots.size == 1) {
+                                applyDiscoveredSlot(result.slots.first())
+                            } else {
+                                uiState = uiState.copy(discoveredSlotAids = result.slots)
+                            }
+                        }
+                        is ShizukuAidDiscovery.QueryResult.Failure -> {
+                            VoWiFiForegroundService.appendGlobalLog("⚠️ Shizuku 读取 AID 失败：${result.message}")
+                            viewModel.showGlassBanner(result.message)
                         }
                     }
-                    is ShizukuAidDiscovery.QueryResult.Failure -> {
-                        VoWiFiForegroundService.appendGlobalLog("⚠️ Shizuku 读取 AID 失败：${result.message}")
-                        viewModel.showGlassBanner(result.message)
-                    }
+                }
+            },
+            work = { isCancelled ->
+                val res = ShizukuAidDiscovery.querySlotAids()
+                if (!isCancelled()) {
+                    queryResult = res
                 }
             }
+        )
+        if (!started) {
+            viewModel.showGlassBanner("已有读卡或诊断任务正在执行，请先等待或取消")
         }
     }
 
     private fun applyDiscoveredSlot(slot: DiscoveredSlotAids) {
+        val targetReader = OmapiSlotSelector.readerNameForSlotIndex(slot.slotIndex)
         val next = uiState.config.copy(
             usimAidOverride = slot.usimAid,
-            isimAidOverride = slot.isimAid
+            isimAidOverride = slot.isimAid,
+            preferredSimReader = targetReader
         )
         uiState = uiState.copy(config = next, discoveredSlotAids = emptyList())
         repo.saveConfig(next)
+        val hint = OmapiSlotSelector.formatSlotHintFromNumeric(slot.spn, slot.operatorNumeric)
+        if (hint.isNotBlank()) {
+            OmapiUsimClient.saveSlotHint(applicationContext, targetReader, hint)
+        }
         VoWiFiForegroundService.appendGlobalLog(
             buildString {
-                append("✅ Shizuku 已读取 ${slot.displayLabel}：USIM=${slot.usimAid.ifBlank { "(无)" }}")
+                append("✅ Shizuku 已读取 ${slot.displayLabel} ($targetReader)：USIM=${slot.usimAid.ifBlank { "(无)" }}")
                 if (slot.isimAid.isNotBlank()) append("，ISIM=${slot.isimAid}")
             }
         )
-        viewModel.showGlassBanner("已填入 ${slot.displayLabel} 完整 AID")
-        if (!viewModel.initialProfileReadDone && VoWiFiForegroundService.currentState == VoWiFiForegroundService.ConnState.OFFLINE) {
+        viewModel.showGlassBanner("已填入${OmapiSlotSelector.slotDisplayLabel(targetReader)} AID")
+        if (VoWiFiForegroundService.currentState == VoWiFiForegroundService.ConnState.OFFLINE) {
             val isUsb = UsimClientFactory.isUsbMode(uiState.config.readerMode)
             if (!isUsb || uiState.usbReaderAuthorized) {
                 viewModel.initialProfileReadDone = true
-                runReadProfile()
+                runReadProfile(explicitReader = targetReader)
             }
         }
     }
@@ -933,7 +985,103 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         }
     }
 
-    private fun runReadProfile() {
+    @SuppressLint("MissingPermission")
+    private fun querySubscriptionCarrierName(appContext: Context, readerName: String): String {
+        val slotNum = OmapiSlotSelector.slotNumberForReader(readerName) ?: return ""
+        if (appContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            return ""
+        }
+        return try {
+            val subManager = appContext.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+            subManager?.activeSubscriptionInfoList
+                ?.firstOrNull { it.simSlotIndex + 1 == slotNum }
+                ?.carrierName
+                ?.toString()
+                ?.trim()
+                .orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun resolveSlotPickerHint(appContext: Context, readerName: String): String {
+        val cached = OmapiUsimClient.loadSlotHint(appContext, readerName)
+        if (cached.isNotBlank()) return cached
+        return querySubscriptionCarrierName(appContext, readerName)
+    }
+
+    private fun requestOmapiSlotRead() {
+        if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.OFFLINE) {
+            viewModel.showGlassBanner("服务在线中，请先断开再单独读卡")
+            return
+        }
+        val cfg = uiState.config
+        val appContext = applicationContext
+        runSerializedCardTask(busyTask = ConfigBusyTask.READ_CARD, busyNotice = null) { isCancelled ->
+            try {
+                val presentReaders = OmapiUsimClient.listPresentSimReaders(appContext)
+                if (isCancelled()) return@runSerializedCardTask
+                when {
+                    presentReaders.isNullOrEmpty() -> {
+                        runOnUiIfAlive {
+                            viewModel.updateCardInfoForMode(
+                                UsimClientFactory.READER_MODE_OMAPI,
+                                "❌ 未检测到可用 SIM / eSIM 卡槽"
+                            )
+                        }
+                    }
+                    presentReaders.size == 1 -> {
+                        val onlyReader = OmapiSlotSelector.normalizeReaderName(presentReaders.first())
+                        val nextCfg = if (cfg.preferredSimReader != onlyReader) {
+                            cfg.copy(preferredSimReader = onlyReader)
+                        } else {
+                            cfg
+                        }
+                        if (nextCfg !== cfg) {
+                            repo.saveConfig(nextCfg)
+                            runOnUiIfAlive { uiState = uiState.copy(config = nextCfg) }
+                        }
+                        runOnUiIfAlive {
+                            viewModel.updateCardInfoForMode(
+                                UsimClientFactory.READER_MODE_OMAPI,
+                                "正在读取${OmapiSlotSelector.slotDisplayLabel(onlyReader)}…"
+                            )
+                        }
+                        executeProfileReadOnWorker(
+                            appContext = appContext,
+                            cfg = nextCfg,
+                            mode = UsimClientFactory.READER_MODE_OMAPI,
+                            targetReader = onlyReader,
+                            isCancelled = isCancelled
+                        )
+                    }
+                    else -> {
+                        val slots = presentReaders.map { reader ->
+                            val normalized = OmapiSlotSelector.normalizeReaderName(reader)
+                            AvailableOmapiSlot(
+                                readerName = normalized,
+                                cachedHint = resolveSlotPickerHint(appContext, normalized)
+                            )
+                        }
+                        runOnUiIfAlive {
+                            uiState = uiState.copy(availableOmapiSlots = slots)
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                if (!isCancelled()) {
+                    runOnUiIfAlive {
+                        viewModel.updateCardInfoForMode(
+                            UsimClientFactory.READER_MODE_OMAPI,
+                            "读卡异常: ${e.message}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runReadProfile(explicitReader: String? = null) {
         if (VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.OFFLINE) {
             viewModel.showGlassBanner("服务在线中，请先断开再单独读卡")
             return
@@ -941,57 +1089,17 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         val cfg = uiState.config
         val mode = UsimClientFactory.normalizeReaderMode(cfg.readerMode)
         val isUsb = UsimClientFactory.isUsbMode(mode)
+        val targetReader = if (isUsb) "" else OmapiSlotSelector.normalizeReaderName(explicitReader ?: cfg.preferredSimReader)
         val appContext = applicationContext
         val started = runSerializedCardTask(busyTask = ConfigBusyTask.READ_CARD, busyNotice = null) { isCancelled ->
             try {
-                UsimClientFactory.create(appContext, mode).use { usim ->
-                    if (isCancelled()) return@runSerializedCardTask
-                    if (!usim.connect(
-                            usimAidOverride = cfg.usimAidOverride,
-                            isimAidOverride = cfg.isimAidOverride,
-                            log = VoWiFiForegroundService::appendGlobalLog
-                        )
-                    ) {
-                        if (isCancelled()) return@runSerializedCardTask
-                        runOnUiIfAlive {
-                            viewModel.updateCardInfoForMode(
-                                mode,
-                                if (isUsb) {
-                                    "❌ USB OTG 读卡器连接失败（请检查手机 OTG 开关、USB 授权与 SIM 卡接触，详见「查看日志」）"
-                                } else {
-                                    "❌ OMAPI 连接失败（请确认应用签名已获卡片 ARA-M 授权，或检查高级参数中的完整 USIM AID）"
-                                }
-                            )
-                        }
-                        return@runSerializedCardTask
-                    }
-                    if (isCancelled()) return@runSerializedCardTask
-                    val profile = usim.readProfileInfo(VoWiFiForegroundService::appendGlobalLog)
-                    if (isCancelled()) return@runSerializedCardTask
-                    if (profile == null) {
-                        runOnUiIfAlive { viewModel.updateCardInfoForMode(mode, "❌ 读取 EF_IMSI 失败") }
-                        return@runSerializedCardTask
-                    }
-                    val masked = if (profile.imsi.length > 8) "${profile.imsi.take(6)}******${profile.imsi.takeLast(3)}" else profile.imsi
-                    val summary = buildString {
-                        append("Reader     : ${profile.readerName}\n")
-                        if (profile.usimAid.isNotBlank()) {
-                            append("USIM AID   : ${profile.usimAid}\n")
-                        }
-                        append("MCC / MNC  : ${profile.mcc}-${profile.mnc} (MNC3=${profile.mnc3})\n")
-                        append("IMSI       : $masked\n")
-                        append("默认 ePDG  : ${profile.defaultEpdgFqdn}\n")
-                        append("IMS Domain : ${profile.imsDomain} (ISIM=${profile.hasIsim})\n")
-                        append("卡内 SMSC  : ${profile.smscNumber ?: "(未读到，收信时自动学习)"}")
-                    }
-                    runOnUiIfAlive {
-                        viewModel.updateCardInfoForMode(mode, summary)
-                        uiState = uiState.copy(
-                            defaultEpdgHint = profile.defaultEpdgFqdn,
-                            learnedSmsc = profile.smscNumber ?: uiState.learnedSmsc
-                        )
-                    }
-                }
+                executeProfileReadOnWorker(
+                    appContext = appContext,
+                    cfg = cfg,
+                    mode = mode,
+                    targetReader = targetReader,
+                    isCancelled = isCancelled
+                )
             } catch (e: Throwable) {
                 if (!isCancelled()) {
                     runOnUiIfAlive { viewModel.updateCardInfoForMode(mode, "读卡异常: ${e.message}") }
@@ -999,10 +1107,79 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             }
         }
         if (started) {
-            viewModel.updateCardInfoForMode(
-                mode,
-                if (isUsb) "正在通过 USB OTG 读卡器读取 SIM 卡..." else "正在通过 OMAPI 读取当前激活 Profile..."
-            )
+            val loadingText = when {
+                isUsb -> "正在通过 USB OTG 读卡器读取 SIM 卡..."
+                targetReader.isNotBlank() -> "正在读取${OmapiSlotSelector.slotDisplayLabel(targetReader)}…"
+                else -> "正在读取手机卡槽…"
+            }
+            viewModel.updateCardInfoForMode(mode, loadingText)
+        }
+    }
+
+    private fun executeProfileReadOnWorker(
+        appContext: Context,
+        cfg: VoWiFiConfig,
+        mode: String,
+        targetReader: String,
+        isCancelled: () -> Boolean
+    ) {
+        val isUsb = UsimClientFactory.isUsbMode(mode)
+        UsimClientFactory.create(appContext, mode).use { usim ->
+            if (isCancelled()) return
+            if (!usim.connect(
+                    preferredReader = targetReader.ifBlank { null },
+                    usimAidOverride = cfg.usimAidOverride,
+                    isimAidOverride = cfg.isimAidOverride,
+                    log = VoWiFiForegroundService::appendGlobalLog
+                )
+            ) {
+                if (isCancelled()) return
+                val errorText = when {
+                    isUsb -> "❌ USB OTG 读卡器连接失败（请检查手机 OTG 开关、USB 授权与 SIM 卡接触，详见「查看日志」）"
+                    usim.lastConnectFailure == UsimConnectFailure.PREFERRED_SLOT_ABSENT && targetReader.isNotBlank() ->
+                        "❌ 未检测到${OmapiSlotSelector.formatSlotWithReader(targetReader)}，请检查插卡或切换卡槽"
+                    usim.lastConnectFailure == UsimConnectFailure.READER_UNAVAILABLE ->
+                        "❌ 未检测到可用 SIM / eSIM 卡槽"
+                    targetReader.isNotBlank() ->
+                        "❌ ${OmapiSlotSelector.formatSlotWithReader(targetReader)}连接失败，请确认应用签名已获该卡 ARA-M 授权，或检查高级参数中的完整 USIM AID"
+                    else ->
+                        "❌ OMAPI 连接失败（请确认应用签名已获卡片 ARA-M 授权，或检查高级参数中的完整 USIM AID）"
+                }
+                runOnUiIfAlive { viewModel.updateCardInfoForMode(mode, errorText) }
+                return
+            }
+            if (isCancelled()) return
+            val profile = usim.readProfileInfo(VoWiFiForegroundService::appendGlobalLog)
+            if (isCancelled()) return
+            if (profile == null) {
+                runOnUiIfAlive { viewModel.updateCardInfoForMode(mode, "❌ 读取 EF_IMSI 失败") }
+                return
+            }
+            if (!isUsb && profile.readerName.isNotBlank()) {
+                val carrier = querySubscriptionCarrierName(appContext, profile.readerName)
+                val hint = OmapiSlotSelector.formatSlotHint(carrier, profile.mcc, profile.mnc)
+                OmapiUsimClient.saveSlotHint(appContext, profile.readerName, hint)
+            }
+            val masked = if (profile.imsi.length > 8) "${profile.imsi.take(6)}******${profile.imsi.takeLast(3)}" else profile.imsi
+            val summary = buildString {
+                append("Reader     : ${profile.readerName}\n")
+                if (profile.usimAid.isNotBlank()) {
+                    append("USIM AID   : ${profile.usimAid}\n")
+                }
+                append("MCC / MNC  : ${profile.mcc}-${profile.mnc} (MNC3=${profile.mnc3})\n")
+                append("IMSI       : $masked\n")
+                append("默认 ePDG  : ${profile.defaultEpdgFqdn}\n")
+                append("IMS Domain : ${profile.imsDomain} (ISIM=${profile.hasIsim})\n")
+                append("卡内 SMSC  : ${profile.smscNumber ?: "(未读到，收信时自动学习)"}")
+            }
+            runOnUiIfAlive {
+                viewModel.updateCardInfoForMode(mode, summary)
+                uiState = uiState.copy(
+                    defaultEpdgHint = profile.defaultEpdgFqdn,
+                    learnedSmsc = profile.smscNumber ?: uiState.learnedSmsc,
+                    activeOmapiReader = if (!isUsb) profile.readerName else uiState.activeOmapiReader
+                )
+            }
         }
     }
 
@@ -1015,9 +1192,11 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         val appContext = applicationContext
         val started = runSerializedCardTask(busyTask = ConfigBusyTask.TEST_EPDG) { isCancelled ->
             try {
+                val targetReader = if (UsimClientFactory.isUsbMode(cfg.readerMode)) null else cfg.preferredSimReader.ifBlank { null }
                 UsimClientFactory.create(appContext, cfg.readerMode).use { usim ->
                     if (isCancelled()) return@runSerializedCardTask
                     if (!usim.connect(
+                            preferredReader = targetReader,
                             usimAidOverride = cfg.usimAidOverride,
                             isimAidOverride = cfg.isimAidOverride,
                             log = VoWiFiForegroundService::appendGlobalLog
@@ -1137,9 +1316,11 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         val appContext = applicationContext
         val started = runSerializedCardTask(busyTask = ConfigBusyTask.PLMN_SWITCH) { isCancelled ->
             try {
+                val targetReader = if (UsimClientFactory.isUsbMode(mode)) null else cfg.preferredSimReader.ifBlank { null }
                 UsimClientFactory.create(appContext, mode).use { usim ->
                     if (isCancelled()) return@runSerializedCardTask
                     if (!usim.connect(
+                            preferredReader = targetReader,
                             usimAidOverride = cfg.usimAidOverride,
                             isimAidOverride = cfg.isimAidOverride,
                             log = VoWiFiForegroundService::appendGlobalLog

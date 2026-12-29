@@ -7,8 +7,10 @@ import com.furwolf.openvowifi.ims.ImsPhoneLabelResolver
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.ims.Sms3gppCodec
 import com.furwolf.openvowifi.media.RtpAudioEngine
+import com.furwolf.openvowifi.sim.OmapiSlotSelector
 import com.furwolf.openvowifi.sim.UsimClient
 import com.furwolf.openvowifi.sim.UsimClientFactory
+import com.furwolf.openvowifi.sim.UsimConnectFailure
 import com.furwolf.openvowifi.tunnel.EspTunnel
 import com.furwolf.openvowifi.ui.MainActivity
 import com.furwolf.openvowifi.util.DiagnosticLog
@@ -107,6 +109,8 @@ class VoWiFiForegroundService : Service() {
         @Volatile var currentStatusText: String = "未上线"
             private set
         @Volatile var currentPhoneLabel: String = ""
+            private set
+        @Volatile var currentActiveReader: String = ""
             private set
         @Volatile var currentLearnedSmsc: String? = null
             private set
@@ -541,8 +545,10 @@ class VoWiFiForegroundService : Service() {
                 val isUsb = UsimClientFactory.isUsbMode(cfg.readerMode)
                 emit(if (isUsb) "══ SESTK VoWiFi · 开始连接 (USB OTG 读卡器) ══" else "══ SESTK VoWiFi · 开始连接 ══")
                 val sim = UsimClientFactory.create(applicationContext, cfg.readerMode).also { usim = it }
+                val targetReader = if (isUsb) null else cfg.preferredSimReader.ifBlank { null }
                 check(
                     sim.connect(
+                        preferredReader = targetReader,
                         usimAidOverride = cfg.usimAidOverride,
                         isimAidOverride = cfg.isimAidOverride,
                         log = emit
@@ -550,6 +556,13 @@ class VoWiFiForegroundService : Service() {
                 ) {
                     if (isUsb) {
                         "USB OTG 读卡器连接失败；请检查手机 OTG 开关、读卡器连接、USB 授权及 SIM 卡接触"
+                    } else if (!targetReader.isNullOrBlank()) {
+                        val slotText = OmapiSlotSelector.formatSlotWithReader(targetReader)
+                        if (sim.lastConnectFailure == UsimConnectFailure.PREFERRED_SLOT_ABSENT) {
+                            "未检测到${slotText}，请检查插卡或切换卡槽"
+                        } else {
+                            "$slotText OMAPI 连接失败；请检查完整 USIM AID 配置和 STK 工具箱中的 ARA-M 指纹"
+                        }
                     } else {
                         "OMAPI 连接失败；请检查卡槽、完整 USIM AID 配置和 STK 工具箱中的 ARA-M 指纹"
                     }
@@ -619,6 +632,7 @@ class VoWiFiForegroundService : Service() {
                     } else {
                         connectFuture = null
                         activeSession = session
+                        currentActiveReader = sim.activeReaderName
                         currentLearnedSmsc = client.learnedSmsc ?: profile.smscNumber
                         retryBudget.connected(SystemClock.elapsedRealtime())
                         lastErrorText = null
@@ -1123,6 +1137,7 @@ class VoWiFiForegroundService : Service() {
         clearMultipartBuffers()
         val existing = activeSession
         activeSession = null
+        currentActiveReader = ""
         currentLearnedSmsc = null
         val hadCall = currentCall != null
         currentCall = null

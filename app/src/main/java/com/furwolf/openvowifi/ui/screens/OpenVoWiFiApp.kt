@@ -97,7 +97,9 @@ import com.furwolf.openvowifi.data.VoWiFiConfig
 import com.furwolf.openvowifi.ike.Socks5ProxyConfig
 import com.furwolf.openvowifi.ims.ImsSipClient
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
+import com.furwolf.openvowifi.sim.AvailableOmapiSlot
 import com.furwolf.openvowifi.sim.DiscoveredSlotAids
+import com.furwolf.openvowifi.sim.OmapiSlotSelector
 import com.furwolf.openvowifi.sim.UsimClientFactory
 import com.furwolf.openvowifi.ui.components.LiquidDockBottomMargin
 import com.furwolf.openvowifi.ui.components.LiquidDockCompactWidth
@@ -135,7 +137,7 @@ data class Socks5ProbeUiState(
 
 enum class ConfigBusyTask(val label: String) {
     SHIZUKU_AID("Shizuku 查询完整 AID"),
-    READ_CARD("读取卡信息"),
+    READ_CARD("读取卡槽"),
     TEST_EPDG("测试 ePDG"),
     SIM_PROBE("SIM 诊断"),
     PLMN_SWITCH("PLMN 位置切换")
@@ -169,6 +171,8 @@ data class OpenVoWiFiUiState(
     val config: VoWiFiConfig = VoWiFiConfig(),
     val socks5Probe: Socks5ProbeUiState = Socks5ProbeUiState(),
     val activeBusyTask: ConfigBusyTask? = null,
+    val availableOmapiSlots: List<AvailableOmapiSlot> = emptyList(),
+    val activeOmapiReader: String = "",
     val discoveredSlotAids: List<DiscoveredSlotAids> = emptyList(),
     val usbReaderDetected: Boolean = false,
     val usbReaderAuthorized: Boolean = false,
@@ -219,6 +223,8 @@ interface OpenVoWiFiActions {
     fun onMinimizeCall(minimized: Boolean)
     fun onUpdateConfig(config: VoWiFiConfig, showToast: Boolean)
     fun onReadCard()
+    fun onSelectOmapiSlot(slot: AvailableOmapiSlot)
+    fun onDismissOmapiSlotPicker()
     fun onRefreshUsbReader()
     fun onDiscoverAidViaShizuku()
     fun onApplyDiscoveredSlotAids(slot: DiscoveredSlotAids)
@@ -477,6 +483,8 @@ fun OpenVoWiFiApp(
                                         state = state,
                                         onUpdateConfig = actions::onUpdateConfig,
                                         onReadCard = actions::onReadCard,
+                                        onSelectOmapiSlot = actions::onSelectOmapiSlot,
+                                        onDismissOmapiSlotPicker = actions::onDismissOmapiSlotPicker,
                                         onRefreshUsbReader = actions::onRefreshUsbReader,
                                         onDiscoverAidViaShizuku = actions::onDiscoverAidViaShizuku,
                                         onApplyDiscoveredSlotAids = actions::onApplyDiscoveredSlotAids,
@@ -683,6 +691,7 @@ fun OpenVoWiFiApp(
                     StatusCapsulePopover(
                         connState = state.connState,
                         isUsbMode = UsimClientFactory.isUsbMode(state.config.readerMode),
+                        activeOmapiReader = state.activeOmapiReader.ifBlank { state.config.preferredSimReader },
                         socks5Enabled = state.config.socks5Enabled,
                         hasActiveCall = hasActiveCall,
                         onOpenLog = {
@@ -757,6 +766,7 @@ fun OpenVoWiFiApp(
 private fun StatusCapsulePopover(
     connState: VoWiFiForegroundService.ConnState,
     isUsbMode: Boolean,
+    activeOmapiReader: String,
     socks5Enabled: Boolean,
     hasActiveCall: Boolean,
     onOpenLog: () -> Unit,
@@ -794,7 +804,7 @@ private fun StatusCapsulePopover(
                     ) {
                         Text("通道", fontSize = 12.sp, color = glass.muted)
                         Text(
-                            text = if (isUsbMode) "USB" else "卡槽",
+                            text = OmapiSlotSelector.formatOnlineChannelLabel(isUsbMode, activeOmapiReader),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = glass.fg
