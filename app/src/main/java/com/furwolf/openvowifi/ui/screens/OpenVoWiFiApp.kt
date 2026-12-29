@@ -129,6 +129,14 @@ data class Socks5ProbeUiState(
     }
 }
 
+enum class ConfigBusyTask(val label: String) {
+    SHIZUKU_AID("Shizuku 查询完整 AID"),
+    READ_CARD("读取卡信息"),
+    TEST_EPDG("测试 ePDG"),
+    SIM_PROBE("SIM 诊断"),
+    PLMN_SWITCH("PLMN 位置切换")
+}
+
 data class OpenVoWiFiUiState(
     val connState: VoWiFiForegroundService.ConnState = VoWiFiForegroundService.ConnState.OFFLINE,
     val statusText: String = "未上线",
@@ -143,16 +151,19 @@ data class OpenVoWiFiUiState(
     val conversations: List<ConversationSummary> = emptyList(),
     val chatMessages: List<SmsMessageEntity> = emptyList(),
     val totalUnread: Int = 0,
+    val smsDrafts: Map<String, String> = emptyMap(),
+    val dialNumber: String = "",
+    val dialpadOpen: Boolean = false,
     val callLogs: List<CallLogEntity> = emptyList(),
     val activeCall: ImsSipClient.ActiveCallInfo? = null,
     val callMinimized: Boolean = false,
     val isMuted: Boolean = false,
     val isSpeakerOn: Boolean = false,
-    val cardInfoText: String = "点击下方「读取当前卡」查看当前激活的 SIM / eSIM 信息",
+    val cardInfoByMode: Map<String, String> = com.furwolf.openvowifi.ui.OpenVoWiFiViewModel.defaultCardInfoByMode(),
     val defaultEpdgHint: String = "",
     val config: VoWiFiConfig = VoWiFiConfig(),
     val socks5Probe: Socks5ProbeUiState = Socks5ProbeUiState(),
-    val shizukuQuerying: Boolean = false,
+    val activeBusyTask: ConfigBusyTask? = null,
     val discoveredSlotAids: List<DiscoveredSlotAids> = emptyList(),
     val usbReaderDetected: Boolean = false,
     val usbReaderAuthorized: Boolean = false,
@@ -164,7 +175,15 @@ data class OpenVoWiFiUiState(
     val logSheetOpen: Boolean = false,
     val glassBannerText: String? = null,
     val glassBannerSeq: Long = 0L
-)
+) {
+    val shizukuQuerying: Boolean
+        get() = activeBusyTask == ConfigBusyTask.SHIZUKU_AID
+
+    fun activeCardInfoText(): String {
+        val mode = UsimClientFactory.normalizeReaderMode(config.readerMode)
+        return cardInfoByMode[mode] ?: com.furwolf.openvowifi.ui.OpenVoWiFiViewModel.defaultCardInfoForMode(mode)
+    }
+}
 
 interface OpenVoWiFiActions {
     fun onSelectTab(tab: Int)
@@ -177,7 +196,10 @@ interface OpenVoWiFiActions {
     fun onLookupComposeRecipient(rawRecipient: String)
     fun onCloseChat()
     fun onSendSms(peer: String, text: String): Boolean
+    fun onSaveSmsDraft(key: String, text: String)
     fun onDeleteConversation(peer: String)
+    fun onUpdateDialNumber(number: String)
+    fun onSetDialpadOpen(open: Boolean)
     fun onPlaceCall(destNumber: String)
     fun onDeleteCallLog(id: Long)
     fun onClearCallLogs()
@@ -197,6 +219,7 @@ interface OpenVoWiFiActions {
     fun onTestSocks5Proxy(config: Socks5ProxyConfig)
     fun onRunSimProbe()
     fun onTestEnvelope(plmn: String)
+    fun onCancelBusyTask()
     fun onRequestNotifPermission()
     fun onRequestMicPermission()
     fun onClearLogs()
@@ -214,8 +237,8 @@ fun OpenVoWiFiApp(
 
     val currentTab = state.currentTab.coerceIn(0, 2)
     val smsSheetVisible = currentTab == 0 && (state.smsComposeOpen || state.activeChatPeer != null) && !state.logSheetOpen
-    var dialpadOpen by rememberSaveable { mutableStateOf(false) }
-    var dialNumber by rememberSaveable { mutableStateOf("") }
+    val dialpadOpen = state.dialpadOpen
+    val dialNumber = state.dialNumber
     val showDialpadSheet = currentTab == 1 && dialpadOpen && !state.logSheetOpen
 
     var statusPopoverOpen by remember { mutableStateOf(false) }
@@ -224,7 +247,7 @@ fun OpenVoWiFiApp(
     var dockCentered by rememberSaveable { mutableStateOf(currentTab == 2) }
 
     LaunchedEffect(currentTab, dockScrubbing) {
-        if (currentTab != 1) dialpadOpen = false
+        if (currentTab != 1 && dialpadOpen) actions.onSetDialpadOpen(false)
         if (!dockScrubbing) {
             dockCentered = currentTab == 2
         }
@@ -262,7 +285,7 @@ fun OpenVoWiFiApp(
         when {
             statusPopoverOpen -> statusPopoverOpen = false
             state.logSheetOpen -> actions.onCloseLogSheet()
-            showDialpadSheet -> dialpadOpen = false
+            showDialpadSheet -> actions.onSetDialpadOpen(false)
         }
     }
 
@@ -409,13 +432,13 @@ fun OpenVoWiFiApp(
                                         callLogs = state.callLogs,
                                         dialpadVisible = showDialpadSheet,
                                         onFillNumberAndOpenDialpad = { num ->
-                                            dialNumber = num
-                                            dialpadOpen = true
+                                            actions.onUpdateDialNumber(num)
+                                            actions.onSetDialpadOpen(true)
                                         },
-                                        onCollapseDialpad = { dialpadOpen = false },
+                                        onCollapseDialpad = { actions.onSetDialpadOpen(false) },
                                         onRequestMicPermission = actions::onRequestMicPermission,
                                         onPlaceCall = { dest ->
-                                            dialpadOpen = false
+                                            actions.onSetDialpadOpen(false)
                                             actions.onPlaceCall(dest)
                                         },
                                         onDeleteCallLog = actions::onDeleteCallLog,
@@ -472,11 +495,11 @@ fun OpenVoWiFiApp(
             ) {
                 DialpadGlassSheet(
                     number = dialNumber,
-                    onNumberChange = { dialNumber = it },
-                    onCollapse = { dialpadOpen = false },
+                    onNumberChange = actions::onUpdateDialNumber,
+                    onCollapse = { actions.onSetDialpadOpen(false) },
                     onPlaceCall = {
                         if (dialNumber.isNotBlank()) {
-                            dialpadOpen = false
+                            actions.onSetDialpadOpen(false)
                             actions.onPlaceCall(dialNumber)
                         }
                     }
@@ -518,7 +541,7 @@ fun OpenVoWiFiApp(
                     if (currentTab == 0) {
                         actions.onOpenComposeSms()
                     } else if (currentTab == 1) {
-                        dialpadOpen = !dialpadOpen
+                        actions.onSetDialpadOpen(!dialpadOpen)
                     }
                 },
                 modifier = Modifier

@@ -322,7 +322,7 @@ fun ConfigScreen(
                         usbDetected = state.usbReaderDetected,
                         usbAuthorized = state.usbReaderAuthorized,
                         usbStatusText = state.usbReaderStatusText,
-                        cardInfoText = state.cardInfoText
+                        cardInfoText = state.activeCardInfoText()
                     )
 
                     // 左次右主操作按钮（OMAPI: Shizuku AID 左 / 读取当前卡 右；USB: 刷新读卡器 左 / 读取 USB 卡 右）
