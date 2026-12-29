@@ -3,6 +3,7 @@ package com.furwolf.openvowifi.ui.components
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
@@ -21,8 +22,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,15 +79,23 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -94,11 +105,13 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furwolf.openvowifi.ui.theme.GlassBackdropBlurLayer
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
 import com.furwolf.openvowifi.ui.theme.LocalGlassBackdrop
+import com.furwolf.openvowifi.ui.theme.createGlassBackdropRenderEffect
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -227,8 +240,15 @@ private fun LiquidGlassDockCore(
 ) {
     val glass = LiquidGlassTheme.colors
     val backdrop = LocalGlassBackdrop.current
+    val context = LocalContext.current
     val density = LocalDensity.current
     val view = LocalView.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
 
     val dockHeightDp = LiquidDockHeight
     val dockPadDp = 5.dp
@@ -248,6 +268,7 @@ private fun LiquidGlassDockCore(
     }
 
     val currentTabState by rememberUpdatedState(selectedTab.coerceIn(0, tabs.lastIndex))
+    val isRtlState by rememberUpdatedState(isRtl)
     val onSelectTabState by rememberUpdatedState(onSelectTab)
     val onScrubChangedState by rememberUpdatedState(onScrubStateChanged)
 
@@ -272,14 +293,26 @@ private fun LiquidGlassDockCore(
 
     fun slotWidthPx(totalW: Float): Float = ((totalW - dockPadPx * 2f) / tabs.size.toFloat()).coerceAtLeast(1f)
 
+    fun visualSlotIdx(tabIdx: Int): Int {
+        val clamped = tabIdx.coerceIn(0, tabs.lastIndex)
+        return if (isRtlState) tabs.lastIndex - clamped else clamped
+    }
+
+    fun tabFromRelX(relX: Float, totalW: Float): Int {
+        val sw = slotWidthPx(totalW)
+        val visualIdx = ((relX - dockPadPx) / sw).toInt().coerceIn(0, tabs.lastIndex)
+        return if (isRtlState) tabs.lastIndex - visualIdx else visualIdx
+    }
+
     fun tabCenterX(tabIdx: Int, totalW: Float): Float {
         val sw = slotWidthPx(totalW)
-        return dockPadPx + (tabIdx.coerceIn(0, tabs.lastIndex) + 0.5f) * sw
+        return dockPadPx + (visualSlotIdx(tabIdx) + 0.5f) * sw
     }
 
     fun rubberBandX(rawX: Float, totalW: Float): Float {
-        val minX = tabCenterX(0, totalW)
-        val maxX = tabCenterX(tabs.lastIndex, totalW)
+        val sw = slotWidthPx(totalW)
+        val minX = dockPadPx + 0.5f * sw
+        val maxX = dockPadPx + (tabs.lastIndex + 0.5f) * sw
         return when {
             rawX < minX -> minX - (minX - rawX) * 0.28f
             rawX > maxX -> maxX + (rawX - maxX) * 0.28f
@@ -296,12 +329,12 @@ private fun LiquidGlassDockCore(
         view.performHapticFeedback(code)
     }
 
-    // 外部切换 Tab（如诊断页跳转至日志 Tab）触发一次柔和的液态水滴跳跃
-    LaunchedEffect(selectedTab, dockSize.width) {
+    // 外部切换 Tab 或 RTL 切换时更新水滴落点；减弱动画模式下零过冲直达
+    LaunchedEffect(selectedTab, dockSize.width, isRtl) {
         val totalW = dockSize.width.toFloat()
         if (totalW <= 1f) return@LaunchedEffect
         val nextCenter = tabCenterX(selectedTab, totalW)
-        if (!initialized) {
+        if (!initialized || reducedMotion) {
             initialized = true
             lensX = nextCenter
             targetX = nextCenter
@@ -309,6 +342,7 @@ private fun LiquidGlassDockCore(
             lensH = restHeightPx
             lensMag = 1f
             liquidProgress = 0f
+            animRunning = false
         } else if (!pointerDown && abs(nextCenter - targetX) > 1f) {
             targetX = nextCenter
             hopUntilNanos = System.nanoTime() + 145_000_000L
@@ -404,6 +438,7 @@ private fun LiquidGlassDockCore(
         modifier = Modifier
             .width(LiquidDockCompactWidth)
             .height(dockHeightDp)
+            .systemGestureExclusion()
             .onSizeChanged { newSize ->
                 dockSize = newSize
                 if (newSize.width > 0 && !pointerDown) {
@@ -421,20 +456,23 @@ private fun LiquidGlassDockCore(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val totalW = size.width.toFloat().coerceAtLeast(1f)
-                    val sw = slotWidthPx(totalW)
                     pointerDown = true
                     onScrubChangedState(true)
                     try {
                         val pressRelX = down.position.x
                         targetX = rubberBandX(pressRelX, totalW)
-                        val pressedTab = ((pressRelX - dockPadPx) / sw).toInt().coerceIn(0, tabs.lastIndex)
+                        val pressedTab = tabFromRelX(pressRelX, totalW)
                         if (pressedTab != currentTabState) {
                             performScrubHaptic()
                             onSelectTabState(pressedTab)
                         } else {
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         }
-                        animRunning = true
+                        if (reducedMotion) {
+                            lensX = tabCenterX(pressedTab, totalW)
+                        } else {
+                            animRunning = true
+                        }
 
                         while (true) {
                             val event = awaitPointerEvent()
@@ -447,19 +485,30 @@ private fun LiquidGlassDockCore(
                             }
                             val relX = change.position.x
                             targetX = rubberBandX(relX, totalW)
-                            val hoveredTab = ((relX - dockPadPx) / sw).toInt().coerceIn(0, tabs.lastIndex)
+                            val hoveredTab = tabFromRelX(relX, totalW)
                             if (hoveredTab != currentTabState) {
                                 performScrubHaptic()
                                 onSelectTabState(hoveredTab)
                             }
-                            animRunning = true
+                            if (reducedMotion) {
+                                lensX = tabCenterX(hoveredTab, totalW)
+                            } else {
+                                animRunning = true
+                            }
                         }
                     } finally {
                         pointerDown = false
                         onScrubChangedState(false)
                         targetX = tabCenterX(currentTabState, totalW)
                         hopUntilNanos = 0L
-                        animRunning = true
+                        if (reducedMotion) {
+                            lensX = targetX
+                            lensH = restHeightPx
+                            lensMag = 1f
+                            liquidProgress = 0f
+                        } else {
+                            animRunning = true
+                        }
                     }
                 }
             }
@@ -538,8 +587,16 @@ private fun LiquidGlassDockCore(
                 }
             }
 
+        val api31DropletBlurEffect = remember(density) {
+            if (Build.VERSION.SDK_INT in Build.VERSION_CODES.S until Build.VERSION_CODES.TIRAMISU) {
+                createGlassBackdropRenderEffect(with(density) { 10.dp.toPx() }, saturation = 1.6f)
+            } else {
+                null
+            }
+        }
+
         Box(modifier = lensOverlayModifier) {
-            // 水滴投影与折射主体（API 33+ 叠加原生 AGSL 凸透镜折射与微色散）
+            // 水滴投影与折射主体（API 33+ 叠加原生 AGSL 凸透镜折射；API 31–32 叠加原生 RenderEffect 模糊采样）
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -560,6 +617,8 @@ private fun LiquidGlassDockCore(
                                 strength = lp,
                                 isDark = glass.isDark
                             )
+                        } else if (api31DropletBlurEffect != null && lp > 0.02f) {
+                            renderEffect = api31DropletBlurEffect
                         } else {
                             renderEffect = null
                         }
@@ -758,15 +817,31 @@ private fun DockTabsRow(
     ) {
         tabs.forEachIndexed { idx, tab ->
             val semanticMod = if (!activeLayer && onSelectTab != null) {
-                Modifier.semantics(mergeDescendants = true) {
-                    role = Role.Tab
-                    selected = idx == selectedTab
-                    contentDescription = if (idx == 0 && unreadCount > 0) {
-                        "${tab.label}，$unreadCount 条未读"
-                    } else {
-                        tab.label
+                Modifier
+                    .focusable()
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyUp &&
+                            (keyEvent.key == Key.Enter || keyEvent.key == Key.Spacebar || keyEvent.key == Key.DirectionCenter)
+                        ) {
+                            onSelectTab(idx)
+                            true
+                        } else {
+                            false
+                        }
                     }
-                }
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Tab
+                        selected = idx == selectedTab
+                        contentDescription = if (idx == 0 && unreadCount > 0) {
+                            "${tab.label}，$unreadCount 条未读"
+                        } else {
+                            tab.label
+                        }
+                        onClick(label = tab.label) {
+                            onSelectTab(idx)
+                            true
+                        }
+                    }
             } else {
                 Modifier
             }
@@ -932,17 +1007,17 @@ private object DockIcons {
 
     val DialpadOutline: ImageVector by lazy {
         val dots = listOf(
-            Triple(6.5f, 5.5f, 1.5f), Triple(12f, 5.5f, 1.5f), Triple(17.5f, 5.5f, 1.5f),
-            Triple(6.5f, 11f, 1.5f), Triple(12f, 11f, 1.5f), Triple(17.5f, 11f, 1.5f),
-            Triple(6.5f, 16.5f, 1.5f), Triple(12f, 16.5f, 1.5f), Triple(17.5f, 16.5f, 1.5f),
-            Triple(12f, 20.5f, 1.3f)
+            Triple(6.4f, 5.4f, 1.75f), Triple(12f, 5.4f, 1.75f), Triple(17.6f, 5.4f, 1.75f),
+            Triple(6.4f, 11f, 1.75f), Triple(12f, 11f, 1.75f), Triple(17.6f, 11f, 1.75f),
+            Triple(6.4f, 16.6f, 1.75f), Triple(12f, 16.6f, 1.75f), Triple(17.6f, 16.6f, 1.75f),
+            Triple(12f, 20.6f, 1.55f)
         )
         ImageVector.Builder("DialpadOutline", 24.dp, 24.dp, 24f, 24f).apply {
             for ((cx, cy, r) in dots) {
                 addPath(
                     pathData = PathParser().parsePathString(circlePath(cx, cy, r)).toNodes(),
                     stroke = SolidColor(Color.Black),
-                    strokeLineWidth = 1.75f
+                    strokeLineWidth = 1.45f
                 )
             }
         }.build()
