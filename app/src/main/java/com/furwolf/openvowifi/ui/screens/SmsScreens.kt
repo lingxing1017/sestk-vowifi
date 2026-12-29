@@ -4,12 +4,15 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -83,6 +86,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
@@ -102,6 +106,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -112,13 +117,15 @@ import com.furwolf.openvowifi.data.SmsRepository
 import com.furwolf.openvowifi.ims.Sms3gppCodec
 import com.furwolf.openvowifi.ui.OpenVoWiFiViewModel
 import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
+import com.furwolf.openvowifi.ui.theme.AnimatedGlassPopoverCard
 import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
-import com.furwolf.openvowifi.ui.theme.pressScale
+import com.furwolf.openvowifi.ui.theme.computeTouchAnchoredOffset
 import com.furwolf.openvowifi.ui.theme.rememberSheetDragDismissState
 import com.furwolf.openvowifi.ui.theme.sheetDragHandle
+import com.furwolf.openvowifi.ui.theme.smoothCardPress
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.Locale
@@ -405,32 +412,64 @@ private fun ConversationGlassCard(
     val view = LocalView.current
     val density = LocalDensity.current
     var showMenu by remember(conv.peer) { mutableStateOf(false) }
+    var menuOffset by remember(conv.peer) { mutableStateOf(IntOffset.Zero) }
+    var cardSize by remember { mutableStateOf(IntSize.Zero) }
+    var isPressed by remember(conv.peer) { mutableStateOf(false) }
     val otp = remember(conv.peer, conv.lastBody, conv.lastIsOutgoing) {
         if (!conv.lastIsOutgoing) Sms3gppCodec.extractOtpCode(conv.lastBody) else null
     }
     val canDial = remember(conv.peer) { isDialablePeer(conv.peer) }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val pressHighlight by animateColorAsState(
+        targetValue = if (isPressed || showMenu) {
+            if (glass.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.24f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(140),
+        label = "smsCardHighlight"
+    )
 
-    val cardInteraction = remember { MutableInteractionSource() }
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { cardSize = it }
+    ) {
         GlassCard(
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .pressScale(cardInteraction, pressedScale = 0.985f)
+                .smoothCardPress(isPressed)
                 .clip(RoundedCornerShape(22.dp))
-                .combinedClickable(
-                    interactionSource = cardInteraction,
-                    indication = null,
-                    onClick = onClick,
-                    onLongClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        showMenu = true
-                    }
-                )
+                .pointerInput(conv.peer) {
+                    detectTapGestures(
+                        onPress = {
+                            isPressed = true
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                isPressed = false
+                            }
+                        },
+                        onTap = { latestOnClick() },
+                        onLongPress = { offset ->
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            menuOffset = computeTouchAnchoredOffset(
+                                touchOffset = offset,
+                                containerSize = cardSize,
+                                menuWidthPx = with(density) { 112.dp.roundToPx() },
+                                edgeMarginPx = with(density) { 8.dp.roundToPx() },
+                                yGapPx = with(density) { 10.dp.roundToPx() }
+                            )
+                            showMenu = true
+                        }
+                    )
+                }
         ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(pressHighlight)
                 .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -577,19 +616,15 @@ private fun ConversationGlassCard(
         }
         }
 
-        // 与电话页一致的紧凑 112dp 就近玻璃浮窗（标为已读 / 拨打电话 / 复制号码 / 删除会话）
+        // 紧贴长按落点的紧凑 112dp 就近玻璃浮窗（柔滑弹入）
         if (showMenu) {
-            val yOffPx = with(density) { 4.dp.roundToPx() }
             Popup(
-                alignment = Alignment.BottomEnd,
-                offset = IntOffset(0, yOffPx),
+                alignment = Alignment.TopStart,
+                offset = menuOffset,
                 onDismissRequest = { showMenu = false },
                 properties = PopupProperties(focusable = true)
             ) {
-                GlassCard(
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = glass.glassDialog,
-                    shadowElevation = 16.dp,
+                AnimatedGlassPopoverCard(
                     modifier = Modifier.width(112.dp)
                 ) {
                     Column(

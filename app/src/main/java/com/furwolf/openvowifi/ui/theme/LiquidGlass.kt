@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -67,6 +69,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -558,6 +562,67 @@ fun Modifier.pressScale(
         scaleX = scale
         scaleY = scale
     }
+}
+
+fun Modifier.smoothCardPress(
+    pressed: Boolean,
+    pressedScale: Float = 0.99f
+): Modifier = composed {
+    val reducedMotion = rememberReducedMotion()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reducedMotion) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.96f, stiffness = 300f),
+        label = "smoothCardPress"
+    )
+    this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+fun computeTouchAnchoredOffset(
+    touchOffset: Offset,
+    containerSize: IntSize,
+    menuWidthPx: Int,
+    edgeMarginPx: Int,
+    yGapPx: Int
+): IntOffset {
+    val maxX = (containerSize.width - menuWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    val targetX = (touchOffset.x.roundToInt() - menuWidthPx / 2).coerceIn(edgeMarginPx, maxX)
+    val targetY = (touchOffset.y.roundToInt() + yGapPx).coerceAtLeast(0)
+    return IntOffset(targetX, targetY)
+}
+
+@Composable
+fun AnimatedGlassPopoverCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(18.dp),
+    content: @Composable BoxScope.() -> Unit
+) {
+    val glass = LiquidGlassTheme.colors
+    val reducedMotion = rememberReducedMotion()
+    val progress = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            progress.snapTo(1f)
+        } else {
+            progress.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 560f))
+        }
+    }
+    val p = progress.value
+    GlassCard(
+        shape = shape,
+        containerColor = glass.glassDialog,
+        shadowElevation = 16.dp,
+        modifier = modifier.graphicsLayer {
+            val s = 0.90f + 0.10f * p
+            scaleX = s
+            scaleY = s
+            alpha = p.coerceIn(0f, 1f)
+            transformOrigin = TransformOrigin(0.5f, 0f)
+        },
+        content = content
+    )
 }
 
 /**

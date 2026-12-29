@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -17,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -67,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +83,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -87,6 +91,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -95,13 +100,16 @@ import com.furwolf.openvowifi.data.CallLogEntity
 import com.furwolf.openvowifi.data.CallLogRepository
 import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
 import com.furwolf.openvowifi.ui.components.LiquidDockFabSize
+import com.furwolf.openvowifi.ui.theme.AnimatedGlassPopoverCard
 import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import com.furwolf.openvowifi.ui.theme.computeTouchAnchoredOffset
 import com.furwolf.openvowifi.ui.theme.pressScale
 import com.furwolf.openvowifi.ui.theme.rememberSheetDragDismissState
 import com.furwolf.openvowifi.ui.theme.sheetDragHandle
+import com.furwolf.openvowifi.ui.theme.smoothCardPress
 import java.util.Locale
 import kotlin.math.abs
 
@@ -705,6 +713,19 @@ private fun CallLogGlassCard(
     val view = LocalView.current
     val density = LocalDensity.current
     var showMenu by remember(item.id) { mutableStateOf(false) }
+    var menuOffset by remember(item.id) { mutableStateOf(IntOffset.Zero) }
+    var cardSize by remember { mutableStateOf(IntSize.Zero) }
+    var isPressed by remember(item.id) { mutableStateOf(false) }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val pressHighlight by animateColorAsState(
+        targetValue = if (isPressed || showMenu) {
+            if (glass.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.24f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(140),
+        label = "callLogHighlight"
+    )
     val isMissedOrFailed = item.status == CallLogRepository.STATUS_MISSED ||
         item.status == CallLogRepository.STATUS_FAILED
     val icon = when {
@@ -732,67 +753,86 @@ private fun CallLogGlassCard(
         else -> if (item.isOutgoing) "呼出" else "呼入"
     }
 
-    val cardInteraction = remember { MutableInteractionSource() }
-    GlassCard(
-        shape = RoundedCornerShape(22.dp),
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .pressScale(cardInteraction, pressedScale = 0.985f)
-            .clip(RoundedCornerShape(22.dp))
-            .combinedClickable(
-                interactionSource = cardInteraction,
-                indication = null,
-                onClick = onClick,
-                onLongClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    showMenu = true
-                }
-            )
+            .onSizeChanged { cardSize = it }
     ) {
-        Row(
+        GlassCard(
+            shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .smoothCardPress(isPressed)
+                .clip(RoundedCornerShape(22.dp))
+                .pointerInput(item.id) {
+                    detectTapGestures(
+                        onPress = {
+                            isPressed = true
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                isPressed = false
+                            }
+                        },
+                        onTap = { latestOnClick() },
+                        onLongPress = { offset ->
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            menuOffset = computeTouchAnchoredOffset(
+                                touchOffset = offset,
+                                containerSize = cardSize,
+                                menuWidthPx = with(density) { 112.dp.roundToPx() },
+                                edgeMarginPx = with(density) { 8.dp.roundToPx() },
+                                yGapPx = with(density) { 10.dp.roundToPx() }
+                            )
+                            showMenu = true
+                        }
+                    )
+                }
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(badgeBg)
+                    .fillMaxWidth()
+                    .background(pressHighlight)
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = badgeTint,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(badgeBg)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = badgeTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.peer,
-                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isMissedOrFailed) glass.danger else glass.fg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "$statusLabel · ${formatCallTime(item.timestampMs)}",
-                    fontSize = 12.sp,
-                    color = glass.muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.peer,
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isMissedOrFailed) glass.danger else glass.fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "$statusLabel · ${formatCallTime(item.timestampMs)}",
+                        fontSize = 12.sp,
+                        color = glass.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-            // UI-020 / UI-016: 通话记录紧凑就近玻璃浮窗（补足 44dp 触控热区）
-            Box(contentAlignment = Alignment.Center) {
+                // UI-020 / UI-016: 点击 ⋯ 在按钮旁弹出；长按卡片任意位置在手指旁弹出
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -800,6 +840,10 @@ private fun CallLogGlassCard(
                         .clip(CircleShape)
                         .clickable {
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            val menuW = with(density) { 112.dp.roundToPx() }
+                            val rightAnchorX = (cardSize.width - menuW - with(density) { 48.dp.roundToPx() })
+                                .coerceAtLeast(with(density) { 8.dp.roundToPx() })
+                            menuOffset = IntOffset(rightAnchorX, cardSize.height - with(density) { 6.dp.roundToPx() })
                             showMenu = true
                         }
                 ) {
@@ -811,71 +855,67 @@ private fun CallLogGlassCard(
                     )
                 }
 
-                if (showMenu) {
-                    val yOffPx = with(density) { 40.dp.roundToPx() }
-                    Popup(
-                        alignment = Alignment.TopEnd,
-                        offset = IntOffset(0, yOffPx),
-                        onDismissRequest = { showMenu = false },
-                        properties = PopupProperties(focusable = true)
-                    ) {
-                        GlassCard(
-                            shape = RoundedCornerShape(18.dp),
-                            containerColor = glass.glassDialog,
-                            shadowElevation = 16.dp,
-                            modifier = Modifier.width(112.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                CallLogPopoverItem(
-                                    label = "发送短信",
-                                    color = glass.fg,
-                                    onClick = {
-                                        showMenu = false
-                                        onSendSms()
-                                    }
-                                )
-                                CallLogPopoverItem(
-                                    label = "复制号码",
-                                    color = glass.fg,
-                                    onClick = {
-                                        showMenu = false
-                                        onCopyNumber()
-                                    }
-                                )
-                                CallLogPopoverItem(
-                                    label = "删除记录",
-                                    color = glass.dangerOnSoft,
-                                    onClick = {
-                                        showMenu = false
-                                        onDelete()
-                                    }
-                                )
-                            }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(glass.onlineBg)
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onCallBack()
                         }
-                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Call,
+                        contentDescription = "立即回拨",
+                        tint = glass.onlineFg,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
+        }
 
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(glass.onlineBg)
-                    .clickable {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        onCallBack()
-                    }
+        if (showMenu) {
+            Popup(
+                alignment = Alignment.TopStart,
+                offset = menuOffset,
+                onDismissRequest = { showMenu = false },
+                properties = PopupProperties(focusable = true)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Call,
-                    contentDescription = "立即回拨",
-                    tint = glass.onlineFg,
-                    modifier = Modifier.size(18.dp)
-                )
+                AnimatedGlassPopoverCard(
+                    modifier = Modifier.width(112.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        CallLogPopoverItem(
+                            label = "发送短信",
+                            color = glass.fg,
+                            onClick = {
+                                showMenu = false
+                                onSendSms()
+                            }
+                        )
+                        CallLogPopoverItem(
+                            label = "复制号码",
+                            color = glass.fg,
+                            onClick = {
+                                showMenu = false
+                                onCopyNumber()
+                            }
+                        )
+                        CallLogPopoverItem(
+                            label = "删除记录",
+                            color = glass.dangerOnSoft,
+                            onClick = {
+                                showMenu = false
+                                onDelete()
+                            }
+                        )
+                    }
+                }
             }
         }
     }
