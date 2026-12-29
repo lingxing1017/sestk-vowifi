@@ -197,6 +197,7 @@ interface OpenVoWiFiActions {
     fun onCloseChat()
     fun onMarkConversationRead(peer: String)
     fun onSendSms(peer: String, text: String): Boolean
+    fun onResendSms(message: SmsMessageEntity)
     fun onSaveSmsDraft(key: String, text: String)
     fun onDeleteConversation(peer: String)
     fun onUpdateDialNumber(number: String)
@@ -585,6 +586,7 @@ fun OpenVoWiFiApp(
                     onSaveDraft = actions::onSaveSmsDraft,
                     onDismiss = actions::onCloseChat,
                     onSendSms = actions::onSendSms,
+                    onResendSms = actions::onResendSms,
                     onCallPeer = actions::onPlaceCall,
                     onCopyText = actions::onCopyText,
                     onShowNotice = actions::onShowNotice

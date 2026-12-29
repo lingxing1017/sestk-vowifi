@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.MarkChatRead
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
@@ -90,8 +89,11 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.furwolf.openvowifi.data.ConversationSummary
 import com.furwolf.openvowifi.data.SmsMessageEntity
 import com.furwolf.openvowifi.data.SmsRepository
@@ -546,6 +548,7 @@ fun SmsFloatingSheet(
     onSaveDraft: (key: String, text: String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onSendSms: (peer: String, text: String) -> Boolean,
+    onResendSms: (SmsMessageEntity) -> Unit = {},
     onCallPeer: (String) -> Unit,
     onCopyText: (String, String, Boolean) -> Unit,
     onShowNotice: (String) -> Unit = {},
@@ -892,7 +895,11 @@ fun SmsFloatingSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(displayedMessages, key = { it.id }) { msg ->
-                        LiquidChatBubble(msg = msg, onCopyText = onCopyText)
+                        LiquidChatBubble(
+                            msg = msg,
+                            onCopyText = onCopyText,
+                            onResendSms = onResendSms
+                        )
                     }
                 }
             }
@@ -977,11 +984,16 @@ fun SmsFloatingSheet(
 @Composable
 private fun LiquidChatBubble(
     msg: SmsMessageEntity,
-    onCopyText: (String, String, Boolean) -> Unit
+    onCopyText: (String, String, Boolean) -> Unit,
+    onResendSms: (SmsMessageEntity) -> Unit = {}
 ) {
     val glass = LiquidGlassTheme.colors
     val view = LocalView.current
+    val density = LocalDensity.current
     val isOut = msg.isOutgoing
+    val isFailed = isOut && msg.status == SmsRepository.STATUS_FAILED
+    var showFailReasonTip by remember(msg.id, msg.status) { mutableStateOf(false) }
+
     val bubbleShape = if (isOut) {
         RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
     } else {
@@ -996,30 +1008,103 @@ private fun LiquidChatBubble(
         horizontalAlignment = if (isOut) Alignment.End else Alignment.Start
     ) {
         if (isOut) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 296.dp)
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = bubbleShape,
-                        ambientColor = glass.accentFill.copy(alpha = if (glass.isDark) 0.28f else 0.30f),
-                        spotColor = glass.accentFill.copy(alpha = if (glass.isDark) 0.28f else 0.30f)
-                    )
-                    .clip(bubbleShape)
-                    .background(glass.accentFill)
-                    .border(BorderStroke(1.dp, Color.White.copy(alpha = if (glass.isDark) 0.16f else 0.24f)), bubbleShape)
-                    .combinedClickable(
-                        onClick = { onCopyText("短信正文", msg.body, true) },
-                        onLongClick = { onCopyText("短信正文", msg.body, true) }
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
             ) {
-                Text(
-                    text = msg.body,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                    color = glass.onAccent
-                )
+                if (isFailed) {
+                    Box(contentAlignment = Alignment.Center) {
+                        // 20dp 轻透淡红柔雾玻璃圆圈 (!) 包在 40dp 透明触控热区内
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    showFailReasonTip = true
+                                }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(glass.dangerBg)
+                                    .border(BorderStroke(1.dp, glass.danger), CircleShape)
+                            ) {
+                                Text(
+                                    text = "!",
+                                    fontSize = 11.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = glass.dangerOnSoft
+                                )
+                            }
+                        }
+
+                        if (showFailReasonTip) {
+                            val yOffPx = with(density) { (-44).dp.roundToPx() }
+                            Popup(
+                                alignment = Alignment.TopCenter,
+                                offset = IntOffset(0, yOffPx),
+                                onDismissRequest = { showFailReasonTip = false },
+                                properties = PopupProperties(focusable = true)
+                            ) {
+                                GlassCard(
+                                    shape = RoundedCornerShape(16.dp),
+                                    containerColor = glass.glassDialog,
+                                    shadowElevation = 14.dp,
+                                    modifier = Modifier.widthIn(max = 236.dp)
+                                ) {
+                                    Text(
+                                        text = msg.failReason.ifBlank { "短信发送失败，请检查网络或查看日志" },
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        color = glass.fg,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // UI-012 定稿方案 C：失败气泡采用极淡柔红琉璃（浅/深色分离），与正常饱满青绿气泡自然区分
+                val bubbleBg = if (isFailed) glass.failedBubbleBg else glass.accentFill
+                val bubbleRim = if (isFailed) glass.failedBubbleRim else Color.White.copy(alpha = if (glass.isDark) 0.16f else 0.24f)
+                val bubbleTextColor = if (isFailed) glass.failedBubbleFg else glass.onAccent
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = if (isFailed) 272.dp else 296.dp)
+                        .then(
+                            if (!isFailed) {
+                                Modifier.shadow(
+                                    elevation = 8.dp,
+                                    shape = bubbleShape,
+                                    ambientColor = glass.accentFill.copy(alpha = if (glass.isDark) 0.28f else 0.30f),
+                                    spotColor = glass.accentFill.copy(alpha = if (glass.isDark) 0.28f else 0.30f)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clip(bubbleShape)
+                        .background(bubbleBg)
+                        .border(BorderStroke(1.dp, bubbleRim), bubbleShape)
+                        .combinedClickable(
+                            onClick = { onCopyText("短信正文", msg.body, true) },
+                            onLongClick = { onCopyText("短信正文", msg.body, true) }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = msg.body,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                        color = bubbleTextColor
+                    )
+                }
             }
         } else {
             GlassCard(
@@ -1085,37 +1170,67 @@ private fun LiquidChatBubble(
 
         Spacer(Modifier.height(4.dp))
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        ) {
-            Text(
-                text = formatSmsTime(msg.timestampMs),
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                fontSize = 11.sp,
-                color = glass.muted
-            )
-            if (isOut) {
-                Spacer(Modifier.width(5.dp))
-                val (icon, label, tint) = when (msg.status) {
-                    SmsRepository.STATUS_SENDING -> Triple(Icons.Rounded.Schedule, "发送中", glass.muted)
-                    SmsRepository.STATUS_ACCEPTED -> Triple(Icons.Rounded.Check, "已提交", glass.muted)
-                    SmsRepository.STATUS_DELIVERED -> Triple(Icons.Rounded.CheckCircleOutline, "短信中心已确认", glass.accent)
-                    SmsRepository.STATUS_FAILED -> Triple(Icons.Rounded.ErrorOutline, "发送失败", glass.danger)
-                    else -> Triple(Icons.Rounded.Check, msg.status, glass.muted)
-                }
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = tint,
-                    modifier = Modifier.size(12.dp)
-                )
-                Spacer(Modifier.width(2.dp))
+        if (isFailed) {
+            // 紧凑对齐 "15:48 · 重新发送"（横向零额外留白，仅纵向扩展触控热区）
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            ) {
                 Text(
-                    text = label,
+                    text = "${formatSmsTime(msg.timestampMs)} · ",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontSize = 11.sp,
-                    color = tint
+                    color = glass.muted
                 )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onResendSms(msg)
+                        }
+                        .padding(vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "重新发送",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = glass.dangerOnSoft
+                    )
+                }
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            ) {
+                Text(
+                    text = formatSmsTime(msg.timestampMs),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontSize = 11.sp,
+                    color = glass.muted
+                )
+                if (isOut) {
+                    Spacer(Modifier.width(5.dp))
+                    val (icon, label, tint) = when (msg.status) {
+                        SmsRepository.STATUS_SENDING -> Triple(Icons.Rounded.Schedule, "发送中", glass.muted)
+                        SmsRepository.STATUS_ACCEPTED -> Triple(Icons.Rounded.Check, "已提交", glass.muted)
+                        SmsRepository.STATUS_DELIVERED -> Triple(Icons.Rounded.CheckCircleOutline, "短信中心已确认", glass.accent)
+                        else -> Triple(Icons.Rounded.Check, msg.status, glass.muted)
+                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = tint,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        color = tint
+                    )
+                }
             }
         }
     }

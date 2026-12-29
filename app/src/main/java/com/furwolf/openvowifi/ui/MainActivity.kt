@@ -320,6 +320,21 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             return true
         }
 
+        override fun onResendSms(message: com.furwolf.openvowifi.data.SmsMessageEntity) {
+            val svc = VoWiFiForegroundService.instance
+            if (svc == null || VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.ONLINE) {
+                viewModel.showGlassBanner("请先点击右上角「上线」")
+                return
+            }
+            repo.saveConfig(uiState.config)
+            svc.sendSmsAsync(
+                destNumber = message.peer,
+                text = message.body,
+                smscOverride = uiState.config.smscOverride,
+                resendMessageId = message.id
+            )
+        }
+
         override fun onDeleteConversation(peer: String) {
             repo.deleteConversation(peer)
             val closedChat = uiState.activeChatPeer == peer
