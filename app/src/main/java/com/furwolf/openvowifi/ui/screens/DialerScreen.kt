@@ -19,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,14 +28,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -95,6 +99,7 @@ import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import com.furwolf.openvowifi.ui.theme.pressScale
 import com.furwolf.openvowifi.ui.theme.rememberSheetDragDismissState
 import com.furwolf.openvowifi.ui.theme.sheetDragHandle
 import java.util.Locale
@@ -153,12 +158,16 @@ fun DialerScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
         if (!hasMicPermission) {
             GlassCard(
                 shape = RoundedCornerShape(18.dp),
                 containerColor = glass.dangerBg,
                 modifier = Modifier
+                    .widthIn(max = 680.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
@@ -202,67 +211,59 @@ fun DialerScreen(
         }
 
         if (callLogs.isEmpty()) {
-            LazyColumn(
-                state = listState,
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .nestedScroll(autoCollapseConnection),
-                contentPadding = PaddingValues(
-                    start = 28.dp,
-                    end = 28.dp,
-                    top = 56.dp,
-                    bottom = (if (dialpadVisible) 420.dp else LiquidDockBottomClearance) + navBottom
-                ),
+                    .widthIn(max = 680.dp)
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(
+                        start = 28.dp,
+                        end = 28.dp,
+                        bottom = (if (dialpadVisible) 420.dp else LiquidDockBottomClearance) + navBottom
+                    ),
+                verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                item {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp)
+                GlassCard(
+                    shape = CircleShape,
+                    modifier = Modifier.size(68.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        GlassCard(
-                            shape = CircleShape,
-                            modifier = Modifier.size(64.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = null,
-                                    tint = glass.accent,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            text = "暂无通话记录",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = glass.fg
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = if (isOnline) {
-                                "呼出与呼入通话将记录在此处"
-                            } else {
-                                "上线后即可发起或接听 VoWiFi 通话"
-                            },
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            color = glass.muted,
-                            textAlign = TextAlign.Center
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = glass.accent,
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                 }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "暂无通话记录",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = glass.fg
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = if (isOnline) {
+                        "呼出与呼入通话将记录在此处"
+                    } else {
+                        "上线后即可发起或接听 VoWiFi 通话"
+                    },
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = glass.muted,
+                    textAlign = TextAlign.Center
+                )
             }
         } else {
             Row(
                 modifier = Modifier
+                    .widthIn(max = 680.dp)
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -282,14 +283,16 @@ fun DialerScreen(
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable { showClearDialog = true }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
 
             LazyColumn(
                 state = listState,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .widthIn(max = 680.dp)
+                    .weight(1f)
+                    .fillMaxWidth()
                     .nestedScroll(autoCollapseConnection),
                 contentPadding = PaddingValues(
                     start = 16.dp,
@@ -573,15 +576,19 @@ fun DialpadGlassSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         for ((digit, sub) in row) {
+                            val keyInteraction = remember { MutableInteractionSource() }
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(54.dp)
+                                    .defaultMinSize(minHeight = 54.dp)
+                                    .pressScale(keyInteraction, pressedScale = 0.93f)
                                     .clip(CircleShape)
                                     .background(glass.keyBg)
                                     .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
                                     .combinedClickable(
+                                        interactionSource = keyInteraction,
+                                        indication = null,
                                         onClick = {
                                             playKeyFeedback(digit)
                                             onNumberChange(number + digit)
@@ -591,6 +598,7 @@ fun DialpadGlassSheet(
                                             onNumberChange("$number+")
                                         }) else null
                                     )
+                                    .padding(vertical = 4.dp)
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -724,12 +732,16 @@ private fun CallLogGlassCard(
         else -> if (item.isOutgoing) "呼出" else "呼入"
     }
 
+    val cardInteraction = remember { MutableInteractionSource() }
     GlassCard(
         shape = RoundedCornerShape(22.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .pressScale(cardInteraction)
             .clip(RoundedCornerShape(22.dp))
             .combinedClickable(
+                interactionSource = cardInteraction,
+                indication = null,
                 onClick = onClick,
                 onLongClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -779,12 +791,12 @@ private fun CallLogGlassCard(
                 )
             }
 
-            // UI-020: 通话记录紧凑就近玻璃浮窗（发送短信 / 复制号码 / 删除记录）
+            // UI-020 / UI-016: 通话记录紧凑就近玻璃浮窗（补足 44dp 触控热区）
             Box(contentAlignment = Alignment.Center) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .clickable {
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -850,7 +862,7 @@ private fun CallLogGlassCard(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(glass.onlineBg)
                     .clickable {

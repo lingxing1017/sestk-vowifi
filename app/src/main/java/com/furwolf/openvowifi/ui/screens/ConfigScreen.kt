@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -92,6 +94,7 @@ import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
 import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import com.furwolf.openvowifi.ui.theme.pressScale
 import kotlinx.coroutines.delay
 import me.sestk.vowifi.R
 
@@ -420,7 +423,7 @@ fun ConfigScreen(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .height(42.dp)
+                                            .defaultMinSize(minHeight = 44.dp)
                                             .alpha(if (envEnabled) 1f else 0.45f)
                                             .clip(RoundedCornerShape(16.dp))
                                             .background(envBg)
@@ -434,7 +437,7 @@ fun ConfigScreen(
                                                     onTestEnvelope(envelopePlmn)
                                                 }
                                             }
-                                            .padding(horizontal = 14.dp)
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
                                     ) {
                                         if (envSelfBusy) {
                                             Row(
@@ -1159,16 +1162,23 @@ private fun GlassPillButton(
         else -> glass.keyRim
     }
 
+    val btnInteraction = remember { MutableInteractionSource() }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .height(40.dp)
+            .defaultMinSize(minHeight = 44.dp)
+            .pressScale(btnInteraction, enabled = enabled)
             .alpha(if (enabled) 1f else 0.42f)
             .clip(CircleShape)
             .background(bg)
             .border(BorderStroke(1.dp, borderColor), CircleShape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp)
+            .clickable(
+                enabled = enabled,
+                interactionSource = btnInteraction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         if (busyCancelling) {
             Row(

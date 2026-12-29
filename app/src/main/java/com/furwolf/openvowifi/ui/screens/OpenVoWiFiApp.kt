@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -952,7 +953,7 @@ private fun ConnectionErrorGlassBanner(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(26.dp)
+                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onDismiss)
             ) {
@@ -1045,7 +1046,7 @@ private fun LiquidGlassTopBar(
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     onStatusCapsuleClick()
                 },
-                modifier = Modifier.height(40.dp)
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
             ) {
                 Row(
                     modifier = Modifier

@@ -219,7 +219,7 @@ fun LogGlassSheet(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(glass.keyBg)
                     .border(BorderStroke(1.dp, glass.keyRim), CircleShape)

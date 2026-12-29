@@ -115,6 +115,7 @@ import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import com.furwolf.openvowifi.ui.theme.pressScale
 import com.furwolf.openvowifi.ui.theme.rememberSheetDragDismissState
 import com.furwolf.openvowifi.ui.theme.sheetDragHandle
 import kotlinx.coroutines.delay
@@ -247,10 +248,14 @@ fun SmsInboxScreen(
             }
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
+        ) {
             if (conversations.isEmpty()) {
                 Column(
                     modifier = Modifier
+                        .widthIn(max = 680.dp)
                         .fillMaxSize()
                         .padding(start = 32.dp, end = 32.dp, bottom = LiquidDockBottomClearance + navBottom),
                     verticalArrangement = Arrangement.Center,
@@ -294,7 +299,9 @@ fun SmsInboxScreen(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .widthIn(max = 680.dp)
+                        .fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
@@ -385,12 +392,19 @@ private fun ConversationGlassCard(
         if (!conv.lastIsOutgoing) Sms3gppCodec.extractOtpCode(conv.lastBody) else null
     }
 
+    val cardInteraction = remember { MutableInteractionSource() }
     GlassCard(
         shape = RoundedCornerShape(22.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .pressScale(cardInteraction)
             .clip(RoundedCornerShape(22.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                interactionSource = cardInteraction,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
         Row(
             modifier = Modifier
@@ -742,7 +756,7 @@ fun SmsFloatingSheet(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(glass.accentSoft)
                         .clickable {
@@ -762,7 +776,7 @@ fun SmsFloatingSheet(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(glass.keyBg)
                     .border(BorderStroke(1.dp, glass.keyRim), CircleShape)
