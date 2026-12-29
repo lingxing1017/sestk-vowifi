@@ -18,6 +18,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Person
 import android.app.Service
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -25,6 +26,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -47,7 +49,6 @@ import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import me.sestk.vowifi.R
 
 /**
@@ -85,11 +86,16 @@ class VoWiFiForegroundService : Service() {
 
         private const val CHANNEL_STATUS = "vowifi_status"
         private const val CHANNEL_SMS = "vowifi_sms"
-        private const val CHANNEL_CALL = "vowifi_call"
+        private const val CHANNEL_CALL_LEGACY = "vowifi_call"
+        private const val CHANNEL_CALL = "vowifi_call_v2"
+        private const val GROUP_KEY_SMS = "me.sestk.vowifi.GROUP_SMS"
         private const val NOTIF_ID_FG = 1001
         private const val NOTIF_ID_INCOMING_CALL = 1002
+        private const val NOTIF_ID_SMS_SUMMARY = 1999
 
-        private val smsNotifIdCounter = AtomicInteger(2000)
+        private fun smsNotifIdForPeer(peer: String): Int =
+            2000 + (SmsRepository.normalizePeer(peer).hashCode() and 0x1FFF)
+
         private val listeners = CopyOnWriteArraySet<Listener>()
         private val logLock = Any()
         private val logLines = ArrayDeque<String>(600)
@@ -254,6 +260,7 @@ class VoWiFiForegroundService : Service() {
             ACTION_COPY_OTP -> {
                 val otp = intent.getStringExtra(EXTRA_OTP)
                 val notifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
+                val openPeer = intent.getStringExtra(EXTRA_OPEN_PEER)
                 if (!otp.isNullOrBlank()) {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val clip = ClipData.newPlainText("OTP", otp)
@@ -263,6 +270,15 @@ class VoWiFiForegroundService : Service() {
                     cm.setPrimaryClip(clip)
                     toast("已复制验证码")
                     if (notifId > 0) notifManager.cancel(notifId)
+                    if (!openPeer.isNullOrBlank()) {
+                        dbIo.execute {
+                            runCatching {
+                                repo.markConversationRead(openPeer)
+                                notifySmsChanged()
+                                mainHandler.post { refreshForegroundNotification() }
+                            }
+                        }
+                    }
                 }
                 if (currentState == ConnState.OFFLINE) stopSelf()
                 return START_NOT_STICKY
@@ -735,11 +751,20 @@ class VoWiFiForegroundService : Service() {
         }
     }
 
+    fun cancelSmsNotificationForPeer(peer: String) {
+        notifManager.cancel(smsNotifIdForPeer(peer))
+        val unreadPeers = runCatching { repo.getConversations().count { it.unreadCount > 0 } }.getOrDefault(0)
+        if (unreadPeers <= 1) {
+            notifManager.cancel(NOTIF_ID_SMS_SUMMARY)
+        }
+    }
+
     private fun postIncomingSmsNotification(sender: String, body: String) {
-        val notifId = smsNotifIdCounter.getAndIncrement()
+        val normalizedPeer = SmsRepository.normalizePeer(sender)
+        val notifId = smsNotifIdForPeer(normalizedPeer)
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_OPEN_PEER, sender)
+            putExtra(EXTRA_OPEN_PEER, normalizedPeer)
         }
         val openPi = PendingIntent.getActivity(
             this,
@@ -748,13 +773,31 @@ class VoWiFiForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val selfPerson = Person.Builder().setName("我").build()
+        val senderPerson = Person.Builder().setName(normalizedPeer).build()
+        val recentUnread = runCatching {
+            repo.getMessages(normalizedPeer)
+                .filter { !it.isOutgoing && !it.isRead }
+                .takeLast(5)
+        }.getOrDefault(emptyList())
+        val messagingStyle = Notification.MessagingStyle(selfPerson).apply {
+            if (recentUnread.isEmpty()) {
+                addMessage(body, System.currentTimeMillis(), senderPerson)
+            } else {
+                for (msg in recentUnread) {
+                    addMessage(msg.body, msg.timestampMs, senderPerson)
+                }
+            }
+        }
+
         val builder = Notification.Builder(this, CHANNEL_SMS)
-            .setSmallIcon(android.R.drawable.sym_action_chat)
-            .setContentTitle(sender)
+            .setSmallIcon(R.drawable.ic_stat_vowifi)
+            .setContentTitle(normalizedPeer)
             .setContentText(body)
-            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setStyle(messagingStyle)
             .setAutoCancel(true)
             .setContentIntent(openPi)
+            .setGroup(GROUP_KEY_SMS)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
 
@@ -765,6 +808,7 @@ class VoWiFiForegroundService : Service() {
                 action = ACTION_COPY_OTP
                 putExtra(EXTRA_OTP, otp)
                 putExtra(EXTRA_NOTIF_ID, notifId)
+                putExtra(EXTRA_OPEN_PEER, normalizedPeer)
             }
             val copyPi = PendingIntent.getService(
                 this,
@@ -773,14 +817,44 @@ class VoWiFiForegroundService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val action = Notification.Action.Builder(
-                android.R.drawable.ic_menu_edit,
-                "复制验证码",
+                Icon.createWithResource(this, R.drawable.ic_stat_vowifi),
+                "复制验证码 $otp",
                 copyPi
             ).build()
             builder.addAction(action)
         }
 
         notifManager.notify(notifId, builder.build())
+
+        val unreadConvs = runCatching { repo.getConversations().filter { it.unreadCount > 0 } }.getOrDefault(emptyList())
+        if (unreadConvs.size >= 2) {
+            val totalUnread = unreadConvs.sumOf { it.unreadCount }
+            val inboxStyle = Notification.InboxStyle()
+                .setSummaryText("${unreadConvs.size} 个对话 · $totalUnread 条未读短信")
+            unreadConvs.take(5).forEach { conv ->
+                inboxStyle.addLine("${conv.peer}: ${conv.lastBody.replace("\n", " ")}")
+            }
+            val summaryIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val summaryPi = PendingIntent.getActivity(
+                this,
+                NOTIF_ID_SMS_SUMMARY,
+                summaryIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val summary = Notification.Builder(this, CHANNEL_SMS)
+                .setSmallIcon(R.drawable.ic_stat_vowifi)
+                .setContentTitle(getString(R.string.app_name))
+                .setContentText("$totalUnread 条未读短信")
+                .setStyle(inboxStyle)
+                .setGroup(GROUP_KEY_SMS)
+                .setGroupSummary(true)
+                .setAutoCancel(true)
+                .setContentIntent(summaryPi)
+                .build()
+            notifManager.notify(NOTIF_ID_SMS_SUMMARY, summary)
+        }
     }
 
     private fun setForegroundTypes(statusText: String, microphone: Boolean): Boolean {
@@ -835,14 +909,14 @@ class VoWiFiForegroundService : Service() {
         val detail = if (unread > 0) "$primaryStatus · $unread 条未读短信" else primaryStatus
 
         return Notification.Builder(this, CHANNEL_STATUS)
-            .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+            .setSmallIcon(R.drawable.ic_stat_vowifi)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(detail)
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(
                 Notification.Action.Builder(
-                    android.R.drawable.ic_menu_close_clear_cancel,
+                    Icon.createWithResource(this, R.drawable.ic_stat_vowifi),
                     if (currentState == ConnState.CONNECTING) "取消连接" else "断开",
                     stopPi
                 ).build()
@@ -946,18 +1020,40 @@ class VoWiFiForegroundService : Service() {
         val openPi = PendingIntent.getActivity(this, 5001, openIntent, piFlags)
         val ansPi = PendingIntent.getActivity(this, 5002, ansIntent, piFlags)
         val rejPi = PendingIntent.getService(this, 5003, rejIntent, piFlags)
-        val notif = Notification.Builder(this, CHANNEL_CALL)
-            .setSmallIcon(android.R.drawable.stat_sys_phone_call)
-            .setContentTitle("SESTK 语音来电")
-            .setContentText("主叫：${info.peerDisplay}")
+        val builder = Notification.Builder(this, CHANNEL_CALL)
+            .setSmallIcon(R.drawable.ic_stat_vowifi)
+            .setContentTitle(info.peerDisplay)
+            .setContentText("SESTK VoWiFi · 语音来电")
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(openPi)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_call, "接听", ansPi).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "拒接", rejPi).build())
-            .build()
-        notifManager.notify(NOTIF_ID_INCOMING_CALL, notif)
+            .setFullScreenIntent(openPi, true)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val caller = Person.Builder()
+                .setName(info.peerDisplay)
+                .setImportant(true)
+                .build()
+            builder.setStyle(Notification.CallStyle.forIncomingCall(caller, rejPi, ansPi))
+        } else {
+            builder
+                .addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(this, R.drawable.ic_stat_vowifi),
+                        "接听",
+                        ansPi
+                    ).build()
+                )
+                .addAction(
+                    Notification.Action.Builder(
+                        Icon.createWithResource(this, R.drawable.ic_stat_vowifi),
+                        "拒接",
+                        rejPi
+                    ).build()
+                )
+        }
+        notifManager.notify(NOTIF_ID_INCOMING_CALL, builder.build())
     }
 
     private fun dismissIncomingCall() {
@@ -983,14 +1079,17 @@ class VoWiFiForegroundService : Service() {
             description = "收到新的 VoWiFi 短信时弹窗与响铃提醒"
             enableVibration(true)
         }
+        // UI-004: 通知通道静音，由应用内单通道 Ringtone 统一循环响铃，避免系统通知音与铃声双响
         val callChannel = NotificationChannel(
             CHANNEL_CALL,
             "VoWiFi 语音来电提醒",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = "收到新的 VoWiFi 语音来电时弹窗提醒"
+            setSound(null, null)
             enableVibration(true)
         }
+        notifManager.deleteNotificationChannel(CHANNEL_CALL_LEGACY)
         notifManager.createNotificationChannel(statusChannel)
         notifManager.createNotificationChannel(smsChannel)
         notifManager.createNotificationChannel(callChannel)

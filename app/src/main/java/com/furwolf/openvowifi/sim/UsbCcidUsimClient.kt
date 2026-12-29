@@ -9,6 +9,7 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.os.Build
 import com.furwolf.openvowifi.util.HexUtils
 import java.io.IOException
 
@@ -66,7 +67,8 @@ object UsbCcidDeviceDetector {
             ?: return false
         if (usbManager.hasPermission(device)) return true
         val intent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
-        val flags = PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val flags = mutableFlag or PendingIntent.FLAG_UPDATE_CURRENT
         val pendingIntent = PendingIntent.getBroadcast(context, 0, intent, flags)
         usbManager.requestPermission(device, pendingIntent)
         return false
