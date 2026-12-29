@@ -195,6 +195,7 @@ interface OpenVoWiFiActions {
     fun onOpenComposeSms()
     fun onLookupComposeRecipient(rawRecipient: String)
     fun onCloseChat()
+    fun onMarkConversationRead(peer: String)
     fun onSendSms(peer: String, text: String): Boolean
     fun onSaveSmsDraft(key: String, text: String)
     fun onDeleteConversation(peer: String)
@@ -420,10 +421,12 @@ fun OpenVoWiFiApp(
                                 when (tab) {
                                     0 -> SmsInboxScreen(
                                         conversations = state.conversations,
+                                        drafts = state.smsDrafts,
                                         isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
                                         hasNotifPermission = state.hasNotifPermission,
                                         onRequestNotifPermission = actions::onRequestNotifPermission,
                                         onOpenChat = actions::onOpenChat,
+                                        onMarkConversationRead = actions::onMarkConversationRead,
                                         onDeleteConversation = actions::onDeleteConversation,
                                         onCopyText = actions::onCopyText
                                     )
@@ -576,8 +579,10 @@ fun OpenVoWiFiApp(
                     chatMessages = state.chatMessages,
                     composeMatchedPeer = state.composeMatchedPeer,
                     composeMatchedMessages = state.composeMatchedMessages,
+                    savedDrafts = state.smsDrafts,
                     isOnline = state.connState == VoWiFiForegroundService.ConnState.ONLINE,
                     onLookupComposeRecipient = actions::onLookupComposeRecipient,
+                    onSaveDraft = actions::onSaveSmsDraft,
                     onDismiss = actions::onCloseChat,
                     onSendSms = actions::onSendSms,
                     onCallPeer = actions::onPlaceCall,

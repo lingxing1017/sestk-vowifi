@@ -80,19 +80,23 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.furwolf.openvowifi.data.ConversationSummary
 import com.furwolf.openvowifi.data.SmsMessageEntity
 import com.furwolf.openvowifi.data.SmsRepository
 import com.furwolf.openvowifi.ims.Sms3gppCodec
+import com.furwolf.openvowifi.ui.OpenVoWiFiViewModel
 import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
 import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
@@ -167,10 +171,12 @@ private fun PeerAvatar(
 @Composable
 fun SmsInboxScreen(
     conversations: List<ConversationSummary>,
+    drafts: Map<String, String> = emptyMap(),
     isOnline: Boolean,
     hasNotifPermission: Boolean,
     onRequestNotifPermission: () -> Unit,
     onOpenChat: (String) -> Unit,
+    onMarkConversationRead: (String) -> Unit = {},
     onDeleteConversation: (String) -> Unit,
     onCopyText: (String, String, Boolean) -> Unit
 ) {
@@ -285,9 +291,15 @@ fun SmsInboxScreen(
                     items(conversations, key = { it.peer }) { conv ->
                         ConversationGlassCard(
                             conv = conv,
+                            draftText = drafts[conv.peer].orEmpty(),
                             onClick = { onOpenChat(conv.peer) },
                             onLongClick = { pendingDeletePeer = conv.peer },
-                            onCopyOtp = { otp -> onCopyText("验证码", otp, false) }
+                            onCopyOtp = { otp ->
+                                onCopyText("验证码", otp, false)
+                                if (conv.unreadCount > 0) {
+                                    onMarkConversationRead(conv.peer)
+                                }
+                            }
                         )
                     }
                 }
@@ -347,6 +359,7 @@ fun SmsInboxScreen(
 @Composable
 private fun ConversationGlassCard(
     conv: ConversationSummary,
+    draftText: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onCopyOtp: (String) -> Unit
@@ -407,9 +420,30 @@ private fun ConversationGlassCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val prefix = if (conv.lastIsOutgoing) "我: " else ""
+                    val trimmedDraft = draftText.trim()
+                    val isFailedLast = conv.lastIsOutgoing && conv.lastStatus == SmsRepository.STATUS_FAILED
+                    val previewAnnotated = buildAnnotatedString {
+                        when {
+                            trimmedDraft.isNotEmpty() -> {
+                                withStyle(SpanStyle(color = glass.dangerOnSoft, fontWeight = FontWeight.SemiBold)) {
+                                    append("[草稿] ")
+                                }
+                                append(trimmedDraft.replace("\n", " "))
+                            }
+                            isFailedLast -> {
+                                withStyle(SpanStyle(color = glass.dangerOnSoft, fontWeight = FontWeight.SemiBold)) {
+                                    append("[发送失败] ")
+                                }
+                                append(conv.lastBody.replace("\n", " "))
+                            }
+                            else -> {
+                                if (conv.lastIsOutgoing) append("我: ")
+                                append(conv.lastBody.replace("\n", " "))
+                            }
+                        }
+                    }
                     Text(
-                        text = prefix + conv.lastBody.replace("\n", " "),
+                        text = previewAnnotated,
                         fontSize = 12.5.sp,
                         lineHeight = 17.sp,
                         color = if (conv.unreadCount > 0) glass.fg.copy(alpha = 0.86f) else glass.muted,
@@ -418,65 +452,73 @@ private fun ConversationGlassCard(
                         modifier = Modifier.weight(1f)
                     )
 
-                    if (!otp.isNullOrBlank()) {
-                        // 列表级一键复制验证码胶囊（UI-022: 原地 1.2s 变 ✓ 已复制 + 触觉反馈）
-                        var otpCopyTick by remember(conv.peer, otp) { mutableIntStateOf(0) }
-                        var otpCopied by remember(conv.peer, otp) { mutableStateOf(false) }
-                        LaunchedEffect(otpCopyTick) {
-                            if (otpCopyTick > 0) {
-                                otpCopied = true
-                                delay(1200L)
-                                otpCopied = false
-                            }
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (otpCopied) glass.onlineBg else glass.accentSoft)
-                                .clickable {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onCopyOtp(otp)
-                                    otpCopyTick++
+                    // UI-012: OTP 快捷复制胶囊与未读红点共存；点击 OTP 当帧即标已读消红点并保持 1.2s ✓ 已复制
+                    if (!otp.isNullOrBlank() || conv.unreadCount > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (!otp.isNullOrBlank()) {
+                                var otpCopyTick by remember(conv.peer, otp) { mutableIntStateOf(0) }
+                                var otpCopied by remember(conv.peer, otp) { mutableStateOf(false) }
+                                LaunchedEffect(otpCopyTick) {
+                                    if (otpCopyTick > 0) {
+                                        otpCopied = true
+                                        delay(1200L)
+                                        otpCopied = false
+                                    }
                                 }
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = if (otpCopied) "✓ 已复制" else otp,
-                                fontFamily = if (otpCopied) FontFamily.Default else FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (otpCopied) glass.onlineFg else glass.accentOnSoft,
-                                maxLines = 1
-                            )
-                        }
-                    } else if (conv.unreadCount > 0) {
-                        val badgeText = if (conv.unreadCount > 99) "99+" else conv.unreadCount.toString()
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-                                .clip(CircleShape)
-                                .background(glass.dangerFill)
-                                .padding(horizontal = if (badgeText.length > 1) 6.dp else 4.dp)
-                        ) {
-                            Text(
-                                text = badgeText,
-                                color = glass.onDangerFill,
-                                fontSize = 11.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                                style = TextStyle(
-                                    fontFeatureSettings = "tnum",
-                                    lineHeightStyle = LineHeightStyle(
-                                        alignment = LineHeightStyle.Alignment.Center,
-                                        trim = LineHeightStyle.Trim.Both
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (otpCopied) glass.onlineBg else glass.accentSoft)
+                                        .clickable {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            otpCopyTick++
+                                            onCopyOtp(otp)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (otpCopied) "✓ 已复制" else otp,
+                                        fontFamily = if (otpCopied) FontFamily.Default else FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (otpCopied) glass.onlineFg else glass.accentOnSoft,
+                                        maxLines = 1
                                     )
-                                )
-                            )
+                                }
+                            }
+                            if (conv.unreadCount > 0) {
+                                val badgeText = if (conv.unreadCount > 99) "99+" else conv.unreadCount.toString()
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                        .clip(CircleShape)
+                                        .background(glass.dangerFill)
+                                        .padding(horizontal = if (badgeText.length > 1) 6.dp else 4.dp)
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        color = glass.onDangerFill,
+                                        fontSize = 11.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = TextStyle(
+                                            fontFeatureSettings = "tnum",
+                                            lineHeightStyle = LineHeightStyle(
+                                                alignment = LineHeightStyle.Alignment.Center,
+                                                trim = LineHeightStyle.Trim.Both
+                                            )
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -498,8 +540,10 @@ fun SmsFloatingSheet(
     chatMessages: List<SmsMessageEntity>,
     composeMatchedPeer: String?,
     composeMatchedMessages: List<SmsMessageEntity>,
+    savedDrafts: Map<String, String> = emptyMap(),
     isOnline: Boolean,
     onLookupComposeRecipient: (String) -> Unit,
+    onSaveDraft: (key: String, text: String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onSendSms: (peer: String, text: String) -> Boolean,
     onCallPeer: (String) -> Unit,
@@ -513,8 +557,11 @@ fun SmsFloatingSheet(
     val view = LocalView.current
     val imeInsets = WindowInsets.ime
 
+    val draftKey = remember(composeMode, chatPeer) {
+        if (!composeMode && !chatPeer.isNullOrBlank()) chatPeer else OpenVoWiFiViewModel.COMPOSE_DRAFT_KEY
+    }
     var recipientInput by rememberSaveable(composeMode) { mutableStateOf("") }
-    var draft by rememberSaveable(composeMode, chatPeer) { mutableStateOf("") }
+    var draft by remember(draftKey) { mutableStateOf(savedDrafts[draftKey].orEmpty()) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
     val recipientFocus = remember { FocusRequester() }
@@ -591,6 +638,7 @@ fun SmsFloatingSheet(
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         if (onSendSms(targetPeer, body)) {
             draft = ""
+            onSaveDraft(draftKey, "")
             if (composeMode) {
                 recipientInput = ""
             }
@@ -881,7 +929,10 @@ fun SmsFloatingSheet(
                 }
                 BasicTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = { next ->
+                        draft = next
+                        onSaveDraft(draftKey, next)
+                    },
                     maxLines = 4,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = glass.fg,

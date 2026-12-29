@@ -280,6 +280,17 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             )
         }
 
+        override fun onMarkConversationRead(peer: String) {
+            val normalized = SmsRepository.normalizePeer(peer)
+            repo.markConversationRead(normalized)
+            VoWiFiForegroundService.instance?.cancelSmsNotificationForPeer(normalized)
+            VoWiFiForegroundService.instance?.refreshForegroundNotification()
+            uiState = uiState.copy(
+                conversations = repo.getConversations(),
+                totalUnread = repo.getTotalUnreadCount()
+            )
+        }
+
         override fun onSendSms(peer: String, text: String): Boolean {
             val svc = VoWiFiForegroundService.instance
             if (svc == null || VoWiFiForegroundService.currentState != VoWiFiForegroundService.ConnState.ONLINE) {
@@ -292,7 +303,9 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             ) ?: SmsRepository.normalizePeer(peer)
             repo.saveConfig(uiState.config)
             svc.sendSmsAsync(targetPeer, text, uiState.config.smscOverride)
+            viewModel.clearSmsDraft(targetPeer)
             if (uiState.smsComposeOpen) {
+                viewModel.clearSmsDraft(OpenVoWiFiViewModel.COMPOSE_DRAFT_KEY)
                 repo.markConversationRead(targetPeer)
                 uiState = uiState.copy(
                     smsComposeOpen = false,
