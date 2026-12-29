@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1045,13 +1044,12 @@ private fun LiquidGlassTopBar(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     onStatusCapsuleClick()
-                },
-                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                }
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .padding(horizontal = 14.dp),
+                        .defaultMinSize(minHeight = 42.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
