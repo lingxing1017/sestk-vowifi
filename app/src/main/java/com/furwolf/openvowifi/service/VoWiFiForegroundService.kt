@@ -317,10 +317,17 @@ class VoWiFiForegroundService : Service() {
         super.onDestroy()
     }
 
-    fun sendSmsAsync(destNumber: String, text: String, smscOverride: String = "") {
+    fun sendSmsAsync(
+        destNumber: String,
+        text: String,
+        smscOverride: String = "",
+        resendMessageId: Long? = null
+    ) {
         val sip = activeSip
         if (sip == null || !sip.isRegistered) {
-            mainHandler.post { Toast.makeText(applicationContext, "VoWiFi 尚未上线", Toast.LENGTH_SHORT).show() }
+            if (listeners.isEmpty()) {
+                mainHandler.post { Toast.makeText(applicationContext, "VoWiFi 尚未上线", Toast.LENGTH_SHORT).show() }
+            }
             return
         }
 
@@ -330,24 +337,34 @@ class VoWiFiForegroundService : Service() {
             val wl = acquireShortWakeLock("VoWiFiSendSms", 15_000L)
             var msgId = -1L
             try {
-                msgId = repo.insertOutgoing(normalizedPeer, text)
+                msgId = if (resendMessageId != null && repo.markOutgoingResending(resendMessageId)) {
+                    resendMessageId
+                } else {
+                    repo.insertOutgoing(normalizedPeer, text)
+                }
                 notifySmsChanged()
                 val cfg = repo.loadConfig()
                 val smsc = smscOverride.trim().ifEmpty { cfg.smscOverride }.ifEmpty { currentLearnedSmsc ?: "" }
                 val res = sip.sendSms(normalizedPeer, text, smsc)
+                val failReason = if (res.accepted) {
+                    ""
+                } else {
+                    DiagnosticLog.forDisplay(res.error.trim().ifEmpty { "短信中心未确认" })
+                }
                 if (msgId >= 0L) {
-                    repo.updateOutgoingSubmitted(msgId, res.lastRpMr, res.accepted)
+                    repo.updateOutgoingSubmitted(msgId, res.lastRpMr, res.accepted, failReason)
                     notifySmsChanged()
                 }
-                if (!res.accepted && res.error.isNotBlank()) {
+                if (!res.accepted && failReason.isNotBlank() && listeners.isEmpty()) {
                     mainHandler.post {
-                        Toast.makeText(applicationContext, "发送失败: ${res.error}", Toast.LENGTH_LONG).show()
+                        Toast.makeText(applicationContext, "发送失败: $failReason", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Throwable) {
-                appendGlobalLog("❌ 发送短信异常: ${e.message}")
+                val err = DiagnosticLog.forDisplay(e.message?.take(120) ?: e.javaClass.simpleName)
+                appendGlobalLog("❌ 发送短信异常: $err")
                 if (msgId >= 0L) {
-                    repo.updateOutgoingSubmitted(msgId, -1, false)
+                    repo.updateOutgoingSubmitted(msgId, -1, false, err)
                     notifySmsChanged()
                 }
             } finally {
@@ -551,9 +568,10 @@ class VoWiFiForegroundService : Service() {
                     profile = profile,
                     log = emit,
                     onSmsReceived = { sms -> if (isCurrent(epoch)) handleIncomingMtSms(sms) },
-                    onRpDeliveryReport = { rpMr, ok, _ ->
+                    onRpDeliveryReport = { rpMr, ok, cause ->
                         if (isCurrent(epoch)) {
-                            repo.updateDeliveryByRpMr(rpMr, ok)
+                            val failReason = if (ok) "" else SmsRepository.formatRpErrorCause(cause)
+                            repo.updateDeliveryByRpMr(rpMr, ok, failReason)
                             notifySmsChanged()
                         }
                     },
