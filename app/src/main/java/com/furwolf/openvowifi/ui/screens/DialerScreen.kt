@@ -737,7 +737,7 @@ private fun CallLogGlassCard(
         shape = RoundedCornerShape(22.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .pressScale(cardInteraction)
+            .pressScale(cardInteraction, pressedScale = 0.985f)
             .clip(RoundedCornerShape(22.dp))
             .combinedClickable(
                 interactionSource = cardInteraction,

@@ -551,7 +551,7 @@ fun Modifier.pressScale(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (enabled && pressed && !reducedMotion) pressedScale else 1f,
-        animationSpec = tween(durationMillis = 95),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
         label = "pressScale"
     )
     this.graphicsLayer {
@@ -660,7 +660,7 @@ fun GlassCard(
     val cardInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .then(if (onClick != null) Modifier.pressScale(cardInteraction) else Modifier)
+            .then(if (onClick != null) Modifier.pressScale(cardInteraction, pressedScale = 0.985f) else Modifier)
             .then(
                 if (shadowElevation > 0.dp) {
                     Modifier.shadow(
