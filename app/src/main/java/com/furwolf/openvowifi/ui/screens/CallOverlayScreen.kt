@@ -2,6 +2,7 @@ package com.furwolf.openvowifi.ui.screens
 
 import android.app.Activity
 import android.content.ContextWrapper
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -15,9 +16,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,7 +29,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Call
@@ -59,6 +64,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
@@ -86,6 +92,12 @@ fun CallOverlayScreen(
     onSendDtmf: (Char) -> Unit
 ) {
     val view = LocalView.current
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
     var showDtmf by remember(call.callId) { mutableStateOf(false) }
     var dtmfEcho by remember(call.callId) { mutableStateOf("") }
     var elapsedSec by remember(call.callId, call.startedAtMs) { mutableLongStateOf(0L) }
@@ -119,7 +131,7 @@ fun CallOverlayScreen(
         call.state == ImsSipClient.CallState.OUTGOING_RINGING
 
     val infiniteTransition = rememberInfiniteTransition(label = "callBreathing")
-    val pulseScale by infiniteTransition.animateFloat(
+    val animPulseScale by infiniteTransition.animateFloat(
         initialValue = 1.0f,
         targetValue = if (isRinging) 1.26f else 1.18f,
         animationSpec = infiniteRepeatable(
@@ -128,7 +140,7 @@ fun CallOverlayScreen(
         ),
         label = "callPulseScale"
     )
-    val pulseAlpha by infiniteTransition.animateFloat(
+    val animPulseAlpha by infiniteTransition.animateFloat(
         initialValue = 0.50f,
         targetValue = 0.14f,
         animationSpec = infiniteRepeatable(
@@ -137,6 +149,8 @@ fun CallOverlayScreen(
         ),
         label = "callPulseAlpha"
     )
+    val pulseScale = if (reducedMotion) 1.0f else animPulseScale
+    val pulseAlpha = if (reducedMotion) 0.36f else animPulseAlpha
 
     val statusLabel = when (call.state) {
         ImsSipClient.CallState.INCOMING_RINGING -> "VoWiFi 语音来电…"
@@ -147,31 +161,30 @@ fun CallOverlayScreen(
     }
     val codecBadge = if (call.codecName.isNotBlank()) "VoWiFi HD · ${call.codecName}" else "VoWiFi HD"
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .blockUnderlyingTouches()
             .semantics { isTraversalGroup = true }
             .drawBehind {
-                // 深海极光渐变底色
+                // Graphite Jade 统一深海石墨极光底色（UI-022）
                 drawRect(
                     brush = Brush.linearGradient(
                         colorStops = arrayOf(
-                            0.0f to Color(0xFF061322),
-                            0.48f to Color(0xFF0D2638),
-                            1.0f to Color(0xFF07121E)
+                            0.0f to Color(0xFF071014),
+                            0.48f to Color(0xFF0C1C22),
+                            1.0f to Color(0xFF070C10)
                         ),
                         start = Offset(size.width * 0.20f, 0f),
                         end = Offset(size.width * 0.80f, size.height)
                     )
                 )
-                // 上中青绿呼吸极光球
                 val orbTopCenter = Offset(size.width * 0.50f, size.height * 0.28f)
                 val orbTopRadius = size.width * 0.56f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.0f to Color(0xFF2DD4BF).copy(alpha = 0.30f),
+                            0.0f to Color(0xFF10B981).copy(alpha = 0.22f),
                             0.68f to Color.Transparent
                         ),
                         center = orbTopCenter,
@@ -180,13 +193,12 @@ fun CallOverlayScreen(
                     radius = orbTopRadius,
                     center = orbTopCenter
                 )
-                // 底部海蓝柔和辉光
                 val orbBotCenter = Offset(size.width * 0.18f, size.height * 0.86f)
                 val orbBotRadius = size.width * 0.52f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.0f to Color(0xFF38BDF8).copy(alpha = 0.18f),
+                            0.0f to Color(0xFF14B8A6).copy(alpha = 0.14f),
                             0.70f to Color.Transparent
                         ),
                         center = orbBotCenter,
@@ -198,8 +210,213 @@ fun CallOverlayScreen(
             }
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(horizontal = 24.dp, vertical = 14.dp)
     ) {
+        val isLandscape = maxWidth > maxHeight && maxHeight < 560.dp
+        val isCompactPortrait = !isLandscape && maxHeight < 620.dp
+
+        val identityBlock: @Composable (Boolean) -> Unit = { compact ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!showDtmf || isLandscape) {
+                    val outerSize = if (compact) 104.dp else 132.dp
+                    val ringSize = if (compact) 90.dp else 112.dp
+                    val avatarSize = if (compact) 78.dp else 96.dp
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(outerSize)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(ringSize)
+                                .scale(pulseScale)
+                                .alpha(pulseAlpha)
+                                .clip(CircleShape)
+                                .border(BorderStroke(2.dp, Color(0xFF34D399)), CircleShape)
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(avatarSize)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.16f),
+                                            Color.White.copy(alpha = 0.08f)
+                                        )
+                                    )
+                                )
+                                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(if (compact) 36.dp else 44.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(if (compact) 12.dp else 20.dp))
+                }
+
+                Text(
+                    text = call.peerDisplay,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
+                    color = Color.White,
+                    fontSize = if (compact) 22.sp else 27.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+                    color = Color(0xFF34D399),
+                    fontSize = 15.sp,
+                    fontFamily = if (call.state == ImsSipClient.CallState.ACTIVE) FontFamily.Monospace else FontFamily.Default
+                )
+            }
+        }
+
+        val controlsBlock: @Composable (Boolean) -> Unit = { compact ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AnimatedVisibility(visible = showDtmf) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = if (compact) 10.dp else 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (dtmfEcho.isNotEmpty()) {
+                            Text(
+                                text = dtmfEcho,
+                                color = Color(0xFF34D399),
+                                fontSize = 18.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        }
+                        val dtmfRows = listOf(
+                            listOf('1', '2', '3'),
+                            listOf('4', '5', '6'),
+                            listOf('7', '8', '9'),
+                            listOf('*', '0', '#')
+                        )
+                        val keySize = if (compact) 46.dp else 56.dp
+                        Column(verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+                            for (dr in dtmfRows) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 18.dp)) {
+                                    for (ch in dr) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(keySize)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.12f))
+                                                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)), CircleShape)
+                                                .clickable {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                                    onSendDtmf(ch)
+                                                    dtmfEcho += ch
+                                                }
+                                        ) {
+                                            Text(
+                                                text = ch.toString(),
+                                                color = Color.White,
+                                                fontSize = if (compact) 18.sp else 22.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (call.state != ImsSipClient.CallState.INCOMING_RINGING) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = if (compact) 16.dp else 28.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        CallGlassCircleToggle(
+                            icon = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                            label = if (isMuted) "已静音" else "静音",
+                            active = isMuted,
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onToggleMute()
+                            }
+                        )
+                        CallGlassCircleToggle(
+                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                            label = if (isSpeakerOn) "免提开" else "免提",
+                            active = isSpeakerOn,
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onToggleSpeaker()
+                            }
+                        )
+                        CallGlassCircleToggle(
+                            icon = Icons.Rounded.Dialpad,
+                            label = "按键",
+                            active = showDtmf,
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                showDtmf = !showDtmf
+                            }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = if (compact) 6.dp else 16.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (call.state == ImsSipClient.CallState.INCOMING_RINGING) {
+                        CallGlassActionButton(
+                            icon = Icons.Rounded.CallEnd,
+                            label = "拒接",
+                            bg = Color(0xFFDC2626),
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onHangup()
+                            }
+                        )
+                        CallGlassActionButton(
+                            icon = Icons.Rounded.Call,
+                            label = "接听",
+                            bg = Color(0xFF18A058),
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onAnswer()
+                            }
+                        )
+                    } else {
+                        CallGlassActionButton(
+                            icon = Icons.Rounded.CallEnd,
+                            label = if (call.state == ImsSipClient.CallState.OUTGOING_DIALING) "取消" else "挂断",
+                            bg = Color(0xFFDC2626),
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onHangup()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -221,7 +438,7 @@ fun CallOverlayScreen(
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             onMinimize()
                         }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -242,218 +459,70 @@ fun CallOverlayScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color(0xFF10B981).copy(alpha = 0.20f))
-                        .border(BorderStroke(1.dp, Color(0xFF6EE7B7).copy(alpha = 0.30f)), CircleShape)
+                        .background(Color(0xFF0F766E).copy(alpha = 0.34f))
+                        .border(BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.32f)), CircleShape)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.GraphicEq,
                         contentDescription = null,
-                        tint = Color(0xFF6EE7B7),
+                        tint = Color(0xFF34D399),
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = codecBadge,
-                        color = Color(0xFF6EE7B7),
+                        color = Color(0xFF34D399),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
             }
 
-            Spacer(Modifier.height(if (showDtmf) 16.dp else 54.dp))
-
-            // 呼吸光环 + 液态玻璃头像
-            if (!showDtmf) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(132.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(112.dp)
-                            .scale(pulseScale)
-                            .alpha(pulseAlpha)
-                            .clip(CircleShape)
-                            .border(BorderStroke(2.dp, Color(0xFF5EEAD4)), CircleShape)
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(96.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.18f),
-                                        Color.White.copy(alpha = 0.08f)
-                                    )
-                                )
-                            )
-                            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)), CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(44.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(22.dp))
-            }
-
-            // 对端号码与计时
-            Text(
-                text = call.peerDisplay,
-                style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
-                color = Color.White,
-                fontSize = 27.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.3).sp,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = statusLabel,
-                style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
-                color = Color(0xFF94E2D5),
-                fontSize = 15.sp,
-                fontFamily = if (call.state == ImsSipClient.CallState.ACTIVE) FontFamily.Monospace else FontFamily.Default
-            )
-
-            // 可展开 DTMF 玻璃键盘
-            AnimatedVisibility(visible = showDtmf) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (dtmfEcho.isNotEmpty()) {
-                        Text(
-                            text = dtmfEcho,
-                            color = Color(0xFF6EE7B7),
-                            fontSize = 20.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(bottom = 12.dp)
-                        )
-                    }
-                    val dtmfRows = listOf(
-                        listOf('1', '2', '3'),
-                        listOf('4', '5', '6'),
-                        listOf('7', '8', '9'),
-                        listOf('*', '0', '#')
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        for (dr in dtmfRows) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                                for (ch in dr) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(58.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.12f))
-                                            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)), CircleShape)
-                                            .clickable {
-                                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                                onSendDtmf(ch)
-                                                dtmfEcho += ch
-                                            }
-                                    ) {
-                                        Text(
-                                            text = ch.toString(),
-                                            color = Color.White,
-                                            fontSize = 22.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            // 玻璃控制圆钮行（静音 / 免提 / 按键）
-            if (call.state != ImsSipClient.CallState.INCOMING_RINGING) {
+            if (isLandscape) {
+                // UI-011: 横屏双栏自适应布局（左身份计时 / 右控制与挂断）
                 Row(
                     modifier = Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .padding(bottom = 32.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                        .padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
-                    CallGlassCircleToggle(
-                        icon = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                        label = if (isMuted) "已静音" else "静音",
-                        active = isMuted,
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onToggleMute()
-                        }
-                    )
-                    CallGlassCircleToggle(
-                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                        label = if (isSpeakerOn) "免提开" else "免提",
-                        active = isSpeakerOn,
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onToggleSpeaker()
-                        }
-                    )
-                    CallGlassCircleToggle(
-                        icon = Icons.Rounded.Dialpad,
-                        label = "按键",
-                        active = showDtmf,
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            showDtmf = !showDtmf
-                        }
-                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        identityBlock(true)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        controlsBlock(true)
+                    }
                 }
-            }
-
-            // 底部大圆形主操作键（接听 / 拒接 / 挂断）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 18.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (call.state == ImsSipClient.CallState.INCOMING_RINGING) {
-                    CallGlassActionButton(
-                        icon = Icons.Rounded.CallEnd,
-                        label = "拒接",
-                        bg = Color(0xFFE11D48),
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onHangup()
-                        }
-                    )
-                    CallGlassActionButton(
-                        icon = Icons.Rounded.Call,
-                        label = "接听",
-                        bg = Color(0xFF18A058),
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onAnswer()
-                        }
-                    )
-                } else {
-                    CallGlassActionButton(
-                        icon = Icons.Rounded.CallEnd,
-                        label = if (call.state == ImsSipClient.CallState.OUTGOING_DIALING) "取消" else "挂断",
-                        bg = Color(0xFFE11D48),
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onHangup()
-                        }
-                    )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(top = if (isCompactPortrait || showDtmf) 16.dp else 50.dp)
+                    ) {
+                        identityBlock(isCompactPortrait)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    controlsBlock(isCompactPortrait)
                 }
             }
         }
@@ -473,9 +542,12 @@ private fun CallGlassCircleToggle(
             modifier = Modifier
                 .size(60.dp)
                 .clip(CircleShape)
-                .background(if (active) Color(0xFF5EEAD4) else Color.White.copy(alpha = 0.12f))
+                .background(if (active) Color(0xFF0F766E) else Color.White.copy(alpha = 0.12f))
                 .border(
-                    BorderStroke(1.dp, if (active) Color(0xFF99F6E4) else Color.White.copy(alpha = 0.24f)),
+                    BorderStroke(
+                        1.dp,
+                        if (active) Color(0xFF34D399).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.22f)
+                    ),
                     CircleShape
                 )
                 .clickable(onClick = onClick)
@@ -483,7 +555,7 @@ private fun CallGlassCircleToggle(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (active) Color(0xFF042522) else Color.White,
+                tint = Color.White,
                 modifier = Modifier.size(25.dp)
             )
         }
