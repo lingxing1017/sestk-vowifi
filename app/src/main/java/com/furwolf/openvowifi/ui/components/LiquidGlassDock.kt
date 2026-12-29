@@ -961,14 +961,20 @@ fun LiquidGlassFab(
             Crossfade(
                 targetState = icon to neutralGlass,
                 animationSpec = tween(180),
-                label = "glassFabIcon"
+                label = "glassFabIcon",
+                modifier = Modifier.fillMaxSize()
             ) { (currentIcon, isNeutral) ->
-                Icon(
-                    imageVector = currentIcon,
-                    contentDescription = contentDescription,
-                    tint = contentColor,
-                    modifier = Modifier.size(if (isNeutral) 28.dp else 24.dp)
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Icon(
+                        imageVector = currentIcon,
+                        contentDescription = contentDescription,
+                        tint = contentColor,
+                        modifier = Modifier.size(if (isNeutral) 28.dp else 24.dp)
+                    )
+                }
             }
         }
     }
