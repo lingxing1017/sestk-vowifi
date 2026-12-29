@@ -108,6 +108,7 @@ fun ConfigScreen(
     onTestSocks5Proxy: (Socks5ProxyConfig) -> Unit,
     onRunSimProbe: () -> Unit,
     onTestEnvelope: (String) -> Unit,
+    onCancelBusyTask: () -> Unit = {},
     onRequestNotifPermission: () -> Unit,
     onOpenLogSheet: () -> Unit = {}
 ) {
@@ -139,6 +140,9 @@ fun ConfigScreen(
     val appInfo = rememberInstalledAppInfo()
     val canRunDiagnostics = state.connState == VoWiFiForegroundService.ConnState.OFFLINE
     val isOnlineLocked = !canRunDiagnostics
+    val activeBusy = state.activeBusyTask
+    val isAnyBusy = activeBusy != null
+    val canSwitchReader = canRunDiagnostics && !isAnyBusy
     val isUsbMode = UsimClientFactory.isUsbMode(config.readerMode)
     val socks5Config = config.toSocks5ProxyConfig()
     val socks5Error = socks5Config.validateError()
@@ -282,21 +286,22 @@ fun ConfigScreen(
                         }
                     }
 
-                    // 手机卡槽 / USB OTG 分段切换
+                    // 手机卡槽 / USB OTG 分段切换（UI-022 暗色深凹内槽 + UI-010 忙时互斥锁定）
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(glass.rimSubtle)
+                            .background(glass.glassInput)
+                            .border(BorderStroke(1.dp, glass.rimSubtle), RoundedCornerShape(16.dp))
                             .padding(4.dp)
-                            .alpha(if (canRunDiagnostics) 1f else 0.55f),
+                            .alpha(if (canSwitchReader) 1f else 0.55f),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         ReaderSegmentButton(
                             icon = Icons.Rounded.SimCard,
                             label = "手机卡槽",
                             selected = !isUsbMode,
-                            enabled = canRunDiagnostics,
+                            enabled = canSwitchReader,
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                 updateParam(config.copy(readerMode = UsimClientFactory.READER_MODE_OMAPI), flashSaved = false)
@@ -307,7 +312,7 @@ fun ConfigScreen(
                             icon = Icons.Rounded.Usb,
                             label = "USB OTG",
                             selected = isUsbMode,
-                            enabled = canRunDiagnostics,
+                            enabled = canSwitchReader,
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                 updateParam(config.copy(readerMode = UsimClientFactory.READER_MODE_USB_CCID), flashSaved = false)
@@ -325,33 +330,39 @@ fun ConfigScreen(
                         cardInfoText = state.activeCardInfoText()
                     )
 
-                    // 左次右主操作按钮（OMAPI: Shizuku AID 左 / 读取当前卡 右；USB: 刷新读卡器 左 / 读取 USB 卡 右）
+                    // 左次右主操作按钮（UI-010: 任务运行中原按钮变为 [◌ 取消]，其余互斥操作禁用置灰）
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val leftIsEmphasized = isUsbMode && !state.usbReaderDetected
+                        val shizukuSelfBusy = !isUsbMode && activeBusy == ConfigBusyTask.SHIZUKU_AID
+                        val leftEnabled = shizukuSelfBusy || !isAnyBusy
                         GlassPillButton(
-                            label = when {
-                                isUsbMode -> "刷新读卡器"
-                                state.shizukuQuerying -> "查询 AID…"
-                                else -> "Shizuku AID"
-                            },
+                            label = if (isUsbMode) "刷新读卡器" else "Shizuku AID",
                             primary = leftIsEmphasized,
-                            enabled = if (isUsbMode) true else !state.shizukuQuerying,
+                            enabled = leftEnabled,
+                            busyCancelling = shizukuSelfBusy,
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                if (isUsbMode) onRefreshUsbReader() else onDiscoverAidViaShizuku()
+                                when {
+                                    shizukuSelfBusy -> onCancelBusyTask()
+                                    isUsbMode -> onRefreshUsbReader()
+                                    else -> onDiscoverAidViaShizuku()
+                                }
                             },
                             modifier = Modifier.weight(1f)
                         )
+                        val readSelfBusy = activeBusy == ConfigBusyTask.READ_CARD
+                        val readEnabled = readSelfBusy || (!isAnyBusy && (if (isUsbMode) canReadUsb else canRunDiagnostics))
                         GlassPillButton(
                             label = if (isUsbMode) "读取 USB 卡" else "读取当前卡",
                             primary = true,
-                            enabled = if (isUsbMode) canReadUsb else canRunDiagnostics,
+                            enabled = readEnabled,
+                            busyCancelling = readSelfBusy,
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                onReadCard()
+                                if (readSelfBusy) onCancelBusyTask() else onReadCard()
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -401,30 +412,59 @@ fun ConfigScreen(
                                         keyboardType = KeyboardType.Number,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    val envEnabled = canRunDiagnostics && envelopePlmn.length in 5..6
+                                    val envSelfBusy = activeBusy == ConfigBusyTask.PLMN_SWITCH
+                                    val envEnabled = envSelfBusy || (canRunDiagnostics && !isAnyBusy && envelopePlmn.length in 5..6)
+                                    val envBg = if (envSelfBusy) glass.dangerBg else glass.keyBg
+                                    val envRim = if (envSelfBusy) glass.danger else glass.keyRim
+                                    val envFg = if (envSelfBusy) glass.dangerOnSoft else glass.fg
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .height(42.dp)
                                             .alpha(if (envEnabled) 1f else 0.45f)
                                             .clip(RoundedCornerShape(16.dp))
-                                            .background(glass.keyBg)
-                                            .border(BorderStroke(1.dp, glass.keyRim), RoundedCornerShape(16.dp))
+                                            .background(envBg)
+                                            .border(BorderStroke(1.dp, envRim), RoundedCornerShape(16.dp))
                                             .clickable(enabled = envEnabled) {
                                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                updateParam(config.copy(lastEnvelopePlmn = envelopePlmn), flashSaved = false)
-                                                onTestEnvelope(envelopePlmn)
+                                                if (envSelfBusy) {
+                                                    onCancelBusyTask()
+                                                } else {
+                                                    updateParam(config.copy(lastEnvelopePlmn = envelopePlmn), flashSaved = false)
+                                                    onTestEnvelope(envelopePlmn)
+                                                }
                                             }
                                             .padding(horizontal = 14.dp)
                                     ) {
-                                        Text(
-                                            text = "发送并切换",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = glass.fg,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
+                                        if (envSelfBusy) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    strokeWidth = 2.dp,
+                                                    color = envFg,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = "取消",
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = envFg,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                text = "发送并切换",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = envFg,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -798,23 +838,27 @@ fun ConfigScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val epdgSelfBusy = activeBusy == ConfigBusyTask.TEST_EPDG
+                        val simSelfBusy = activeBusy == ConfigBusyTask.SIM_PROBE
                         GlassPillButton(
                             label = "测试 ePDG",
                             primary = false,
-                            enabled = canRunDiagnostics,
+                            enabled = epdgSelfBusy || (canRunDiagnostics && !isAnyBusy),
+                            busyCancelling = epdgSelfBusy,
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                onTestEpdg()
+                                if (epdgSelfBusy) onCancelBusyTask() else onTestEpdg()
                             },
                             modifier = Modifier.weight(1f)
                         )
                         GlassPillButton(
                             label = "SIM 诊断",
                             primary = false,
-                            enabled = canRunDiagnostics,
+                            enabled = simSelfBusy || (canRunDiagnostics && !isAnyBusy),
+                            busyCancelling = simSelfBusy,
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                onRunSimProbe()
+                                if (simSelfBusy) onCancelBusyTask() else onRunSimProbe()
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -1091,13 +1135,29 @@ private fun GlassPillButton(
     label: String,
     primary: Boolean,
     enabled: Boolean,
+    busyCancelling: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val glass = LiquidGlassTheme.colors
-    val bg = if (primary) glass.accentFill else glass.keyBg
-    val fg = if (primary) glass.onAccent else glass.fg
-    val borderColor = if (primary) Color.White.copy(alpha = if (glass.isDark) 0.18f else 0.28f) else glass.keyRim
+    val bg = when {
+        busyCancelling && primary -> glass.dangerFill
+        busyCancelling -> glass.dangerBg
+        primary -> glass.accentFill
+        else -> glass.keyBg
+    }
+    val fg = when {
+        busyCancelling && primary -> glass.onDangerFill
+        busyCancelling -> glass.dangerOnSoft
+        primary -> glass.onAccent
+        else -> glass.fg
+    }
+    val borderColor = when {
+        busyCancelling && primary -> Color.Transparent
+        busyCancelling -> glass.danger
+        primary -> Color.White.copy(alpha = if (glass.isDark) 0.18f else 0.28f)
+        else -> glass.keyRim
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -1110,14 +1170,35 @@ private fun GlassPillButton(
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp)
     ) {
-        Text(
-            text = label,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (busyCancelling) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = fg,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "取消",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fg,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        } else {
+            Text(
+                text = label,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

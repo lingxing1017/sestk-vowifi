@@ -457,6 +457,7 @@ fun OpenVoWiFiApp(
                                         onTestSocks5Proxy = actions::onTestSocks5Proxy,
                                         onRunSimProbe = actions::onRunSimProbe,
                                         onTestEnvelope = actions::onTestEnvelope,
+                                        onCancelBusyTask = actions::onCancelBusyTask,
                                         onRequestNotifPermission = actions::onRequestNotifPermission,
                                         onOpenLogSheet = actions::onOpenLogSheet
                                     )
