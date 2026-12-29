@@ -25,6 +25,8 @@ jobs:
       version_name: ${{ steps.tag_meta.outputs.version_name }}
       is_prerelease: ${{ steps.tag_meta.outputs.is_prerelease }}
       unsigned_apk_name: ${{ steps.artifact.outputs.unsigned_apk_name }}
+      prev_tag: ${{ steps.tag_notes.outputs.prev_tag }}
+      has_tag_notes: ${{ steps.tag_notes.outputs.has_tag_notes }}
 
     steps:
       - name: Validate tag format & detect prerelease
@@ -64,6 +66,35 @@ jobs:
         with:
           ref: refs/tags/${{ steps.tag_meta.outputs.tag }}
           fetch-depth: 0
+
+      - name: Extract annotated tag changelog
+        id: tag_notes
+        env:
+          TAG: ${{ steps.tag_meta.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-notes
+          git for-each-ref --format='%(contents:body)' "refs/tags/${TAG}" \
+            | python3 -c 'import sys; text = sys.stdin.read().strip(); sys.stdout.write(text + "\n" if text else "")' \
+            > release-notes/tag-changelog.md
+          if [ -s release-notes/tag-changelog.md ]; then
+            HAS_TAG_NOTES="true"
+          else
+            HAS_TAG_NOTES="false"
+          fi
+          PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${TAG}^{commit}^" 2>/dev/null || true)"
+          echo "has_tag_notes=${HAS_TAG_NOTES}" >> "${GITHUB_OUTPUT}"
+          echo "prev_tag=${PREV_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "has_tag_notes=${HAS_TAG_NOTES}, prev_tag=${PREV_TAG}"
+
+      - name: Upload tag changelog artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes/tag-changelog.md
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -133,6 +164,12 @@ jobs:
         with:
           name: unsigned-apk
           path: input-artifacts
+
+      - name: Download tag changelog artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: input-notes
 
       - name: Set up JDK 17 for apksigner
         uses: actions/setup-java@v4
@@ -257,6 +294,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.build.outputs.tag }}
+          PREV_TAG: ${{ needs.build.outputs.prev_tag }}
+          HAS_TAG_NOTES: ${{ needs.build.outputs.has_tag_notes }}
           IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
           SIGNED: ${{ steps.sign.outputs.signed }}
           APK_NAME: ${{ steps.sign.outputs.apk_name }}
@@ -274,14 +313,24 @@ jobs:
             cat <<EOF > "${NOTES_FILE}"
           - **APK 签名证书 SHA-1（OMAPI ARA-M）**：\`${CERT_SHA1}\`
           - 同一签名证书升级时无需重写卡内 ARA-M；USB OTG CCID 模式无需 ARA-M。
-
           EOF
           else
             EXTRA_FLAGS+=(--draft)
             cat <<EOF > "${NOTES_FILE}"
           > **注意**：本安装包为**未签名（unsigned）** Release 产物（尚未配置仓库签名 Secrets），安装前请先使用您的 eUICC/SIM 卡 ARA-M 所授权的证书对 APK 进行签名。
-
           EOF
+          fi
+
+          if [ "${HAS_TAG_NOTES}" = "true" ] && [ -s "input-notes/tag-changelog.md" ]; then
+            printf '\n' >> "${NOTES_FILE}"
+            cat "input-notes/tag-changelog.md" >> "${NOTES_FILE}"
+            if [ -n "${PREV_TAG}" ]; then
+              printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
+                "${GITHUB_REPOSITORY}" "${PREV_TAG}" "${TAG}" >> "${NOTES_FILE}"
+            fi
+          else
+            printf '\n' >> "${NOTES_FILE}"
+            EXTRA_FLAGS+=(--generate-notes)
           fi
 
           gh release create "${TAG}" \
@@ -290,5 +339,4 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
             --title "SESTK-VoWiFi ${TAG}" \
-            --notes-file "${NOTES_FILE}" \
-            --generate-notes
+            --notes-file "${NOTES_FILE}"
