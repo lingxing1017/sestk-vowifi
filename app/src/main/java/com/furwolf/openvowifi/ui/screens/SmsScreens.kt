@@ -3,6 +3,7 @@ package com.furwolf.openvowifi.ui.screens
 import android.content.ClipboardManager
 import android.content.Context
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -10,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +41,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Call
@@ -55,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -72,19 +77,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -566,6 +577,11 @@ fun SmsFloatingSheet(
     var recipientInput by rememberSaveable(composeMode) { mutableStateOf("") }
     var draft by remember(draftKey) { mutableStateOf(savedDrafts[draftKey].orEmpty()) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var selectingMessageId by remember(composeMode, chatPeer, composeMatchedPeer) { mutableStateOf<Long?>(null) }
+
+    BackHandler(enabled = selectingMessageId != null) {
+        selectingMessageId = null
+    }
 
     val recipientFocus = remember { FocusRequester() }
     val draftFocus = remember { FocusRequester() }
@@ -603,6 +619,16 @@ fun SmsFloatingSheet(
             listState.animateScrollToItem(displayedMessages.size - 1)
         }
         prevCount = displayedMessages.size
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (scrolling && selectingMessageId != null) {
+                    selectingMessageId = null
+                }
+            }
     }
 
     // UI-020: 弹起软键盘时自动滚至最新一条消息（仅响应可见态跳变，避免键盘动画逐帧重组）
@@ -890,13 +916,25 @@ fun SmsFloatingSheet(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            enabled = selectingMessageId != null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { selectingMessageId = null }
+                        ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(displayedMessages, key = { it.id }) { msg ->
                         LiquidChatBubble(
                             msg = msg,
+                            isSelecting = selectingMessageId == msg.id,
+                            onEnterSelection = { selectingMessageId = msg.id },
+                            onExitSelection = {
+                                if (selectingMessageId == msg.id) selectingMessageId = null
+                            },
                             onCopyText = onCopyText,
                             onResendSms = onResendSms
                         )
@@ -980,10 +1018,163 @@ fun SmsFloatingSheet(
     }
 }
 
+private object NoOpTextToolbar : TextToolbar {
+    override val status: TextToolbarStatus = TextToolbarStatus.Hidden
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?
+    ) {}
+    override fun hide() {}
+}
+
+@Composable
+private fun SelectableBubbleText(
+    body: String,
+    textColor: Color,
+    isSelecting: Boolean,
+    isOutgoingSolid: Boolean,
+    onCopySelection: (String) -> Unit,
+    onExitSelection: () -> Unit
+) {
+    val glass = LiquidGlassTheme.colors
+    val view = LocalView.current
+    val density = LocalDensity.current
+
+    if (!isSelecting) {
+        Text(
+            text = body,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp,
+            color = textColor
+        )
+        return
+    }
+
+    var tfv by remember(body) {
+        mutableStateOf(TextFieldValue(text = body, selection = TextRange(0, body.length)))
+    }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(body) {
+        tfv = TextFieldValue(text = body, selection = TextRange(0, body.length))
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    val selectionColors = remember(isOutgoingSolid, glass) {
+        TextSelectionColors(
+            handleColor = if (isOutgoingSolid) Color.White else glass.accentFill,
+            backgroundColor = if (isOutgoingSolid) {
+                Color.White.copy(alpha = 0.30f)
+            } else {
+                glass.accentFill.copy(alpha = 0.24f)
+            }
+        )
+    }
+
+    Box {
+        CompositionLocalProvider(
+            LocalTextToolbar provides NoOpTextToolbar,
+            LocalTextSelectionColors provides selectionColors
+        ) {
+            BasicTextField(
+                value = tfv,
+                onValueChange = { updated ->
+                    // 只读选区态：保持文本不变，仅同步用户拖动双侧手柄产生的新选区范围
+                    tfv = updated.copy(text = body)
+                },
+                readOnly = true,
+                textStyle = TextStyle(
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp,
+                    color = textColor
+                ),
+                cursorBrush = SolidColor(Color.Transparent),
+                modifier = Modifier.focusRequester(focusRequester)
+            )
+        }
+
+        // 就近紧凑玻璃浮窗：全选态仅显示「复制」，拖动任一手柄变为局部选中时动态多出「全选」
+        val isPartial = tfv.selection.length in 1 until body.length
+        val yOffPx = with(density) { (-52).dp.roundToPx() }
+        Popup(
+            alignment = Alignment.TopCenter,
+            offset = IntOffset(0, yOffPx),
+            onDismissRequest = onExitSelection,
+            properties = PopupProperties(focusable = false)
+        ) {
+            GlassCard(
+                shape = RoundedCornerShape(16.dp),
+                containerColor = glass.glassDialog,
+                shadowElevation = 14.dp
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(6.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(glass.glassInput)
+                            .clickable {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                val start = tfv.selection.min.coerceIn(0, body.length)
+                                val end = tfv.selection.max.coerceIn(start, body.length)
+                                val picked = if (end > start) body.substring(start, end) else body
+                                onCopySelection(picked)
+                                onExitSelection()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "复制",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = glass.fg
+                        )
+                    }
+                    if (isPartial) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(16.dp)
+                                .background(glass.rimSubtle)
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(glass.glassInput)
+                                .clickable {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    tfv = tfv.copy(selection = TextRange(0, body.length))
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "全选",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = glass.accentOnSoft
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LiquidChatBubble(
     msg: SmsMessageEntity,
+    isSelecting: Boolean = false,
+    onEnterSelection: () -> Unit = {},
+    onExitSelection: () -> Unit = {},
     onCopyText: (String, String, Boolean) -> Unit,
     onResendSms: (SmsMessageEntity) -> Unit = {}
 ) {
@@ -1092,17 +1283,30 @@ private fun LiquidChatBubble(
                         .clip(bubbleShape)
                         .background(bubbleBg)
                         .border(BorderStroke(1.dp, bubbleRim), bubbleShape)
-                        .combinedClickable(
-                            onClick = { onCopyText("短信正文", msg.body, true) },
-                            onLongClick = { onCopyText("短信正文", msg.body, true) }
+                        .then(
+                            if (!isSelecting) {
+                                Modifier.combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {},
+                                    onLongClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        onEnterSelection()
+                                    }
+                                )
+                            } else {
+                                Modifier
+                            }
                         )
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    Text(
-                        text = msg.body,
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
-                        color = bubbleTextColor
+                    SelectableBubbleText(
+                        body = msg.body,
+                        textColor = bubbleTextColor,
+                        isSelecting = isSelecting,
+                        isOutgoingSolid = !isFailed,
+                        onCopySelection = { picked -> onCopyText("", picked, true) },
+                        onExitSelection = onExitSelection
                     )
                 }
             }
@@ -1113,17 +1317,30 @@ private fun LiquidChatBubble(
                 modifier = Modifier
                     .widthIn(max = 296.dp)
                     .clip(bubbleShape)
-                    .combinedClickable(
-                        onClick = { onCopyText("短信正文", msg.body, true) },
-                        onLongClick = { onCopyText("短信正文", msg.body, true) }
+                    .then(
+                        if (!isSelecting) {
+                            Modifier.combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                                onLongClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    onEnterSelection()
+                                }
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(
-                        text = msg.body,
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
-                        color = glass.fg
+                    SelectableBubbleText(
+                        body = msg.body,
+                        textColor = glass.fg,
+                        isSelecting = isSelecting,
+                        isOutgoingSolid = false,
+                        onCopySelection = { picked -> onCopyText("", picked, true) },
+                        onExitSelection = onExitSelection
                     )
                     if (!otp.isNullOrBlank()) {
                         Spacer(Modifier.height(8.dp))
