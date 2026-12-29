@@ -113,4 +113,13 @@ class OpenVoWiFiViewModelTest {
         assertEquals("*100#", extractDialableFromClipboard("USSD *100# balance"))
         assertEquals("", extractDialableFromClipboard("No digits here"))
     }
+
+    @Test
+    fun defaultOmapiCardPlaceholderAndBusyTaskLabelUseReadSlotCopy() {
+        assertEquals(
+            "点击下方「读取卡槽」查看卡槽内的 SIM / eSIM 信息",
+            OpenVoWiFiViewModel.defaultCardInfoForMode(UsimClientFactory.READER_MODE_OMAPI)
+        )
+        assertEquals("读取卡槽", ConfigBusyTask.READ_CARD.label)
+    }
 }
