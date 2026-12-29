@@ -146,6 +146,7 @@ data class OpenVoWiFiUiState(
     val currentTab: Int = 0,
     val activeChatPeer: String? = null,
     val smsComposeOpen: Boolean = false,
+    val composeInitialRecipient: String = "",
     val composeMatchedPeer: String? = null,
     val composeMatchedMessages: List<SmsMessageEntity> = emptyList(),
     val conversations: List<ConversationSummary> = emptyList(),
@@ -193,6 +194,7 @@ interface OpenVoWiFiActions {
     fun onCloseLogSheet()
     fun onOpenChat(peer: String)
     fun onOpenComposeSms()
+    fun onMessagePeerFromCallLog(peer: String)
     fun onLookupComposeRecipient(rawRecipient: String)
     fun onCloseChat()
     fun onMarkConversationRead(peer: String)
@@ -442,10 +444,9 @@ fun OpenVoWiFiApp(
                                         },
                                         onCollapseDialpad = { actions.onSetDialpadOpen(false) },
                                         onRequestMicPermission = actions::onRequestMicPermission,
-                                        onPlaceCall = { dest ->
-                                            actions.onSetDialpadOpen(false)
-                                            actions.onPlaceCall(dest)
-                                        },
+                                        onPlaceCall = actions::onPlaceCall,
+                                        onSendSmsToPeer = actions::onMessagePeerFromCallLog,
+                                        onCopyText = actions::onCopyText,
                                         onDeleteCallLog = actions::onDeleteCallLog,
                                         onClearCallLogs = actions::onClearCallLogs
                                     )
@@ -506,7 +507,6 @@ fun OpenVoWiFiApp(
                     onShowNotice = actions::onShowNotice,
                     onPlaceCall = {
                         if (dialNumber.isNotBlank()) {
-                            actions.onSetDialpadOpen(false)
                             actions.onPlaceCall(dialNumber)
                         }
                     }
@@ -576,6 +576,7 @@ fun OpenVoWiFiApp(
             ) {
                 SmsFloatingSheet(
                     composeMode = lastSheetCompose,
+                    composeInitialRecipient = state.composeInitialRecipient,
                     chatPeer = lastChatPeer,
                     chatMessages = state.chatMessages,
                     composeMatchedPeer = state.composeMatchedPeer,

@@ -252,10 +252,30 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
             uiState = uiState.copy(
                 currentTab = 0,
                 smsComposeOpen = true,
+                composeInitialRecipient = "",
                 activeChatPeer = null,
                 composeMatchedPeer = null,
                 composeMatchedMessages = emptyList()
             )
+        }
+
+        override fun onMessagePeerFromCallLog(peer: String) {
+            val conversations = repo.getConversations()
+            val matched = SmsPeerMatcher.findMatchingPeer(peer, conversations.map { it.peer })
+            viewModel.setDialpadOpen(false)
+            if (matched != null) {
+                onOpenChat(matched)
+            } else {
+                val normalized = SmsRepository.normalizePeer(peer)
+                uiState = uiState.copy(
+                    currentTab = 0,
+                    smsComposeOpen = true,
+                    composeInitialRecipient = normalized,
+                    activeChatPeer = null,
+                    composeMatchedPeer = null,
+                    composeMatchedMessages = emptyList()
+                )
+            }
         }
 
         override fun onLookupComposeRecipient(rawRecipient: String) {
@@ -364,6 +384,7 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
         override fun onDeleteCallLog(id: Long) {
             callLogRepo.deleteCallLog(id)
             refreshCallLogs()
+            viewModel.showGlassBanner("已删除通话记录")
         }
 
         override fun onClearCallLogs() {
@@ -723,6 +744,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
     }
 
     private fun executePlaceCall(destNumber: String) {
+        viewModel.setDialpadOpen(false)
+        viewModel.updateDialNumber("")
         uiState = uiState.copy(callMinimized = false)
         VoWiFiForegroundService.instance?.placeCall(destNumber)
     }

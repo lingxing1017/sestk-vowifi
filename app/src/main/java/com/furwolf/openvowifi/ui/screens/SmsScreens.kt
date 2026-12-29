@@ -549,6 +549,7 @@ private fun ConversationGlassCard(
 @Composable
 fun SmsFloatingSheet(
     composeMode: Boolean,
+    composeInitialRecipient: String = "",
     chatPeer: String?,
     chatMessages: List<SmsMessageEntity>,
     composeMatchedPeer: String?,
@@ -574,7 +575,7 @@ fun SmsFloatingSheet(
     val draftKey = remember(composeMode, chatPeer) {
         if (!composeMode && !chatPeer.isNullOrBlank()) chatPeer else OpenVoWiFiViewModel.COMPOSE_DRAFT_KEY
     }
-    var recipientInput by rememberSaveable(composeMode) { mutableStateOf("") }
+    var recipientInput by rememberSaveable(composeMode, composeInitialRecipient) { mutableStateOf(composeInitialRecipient) }
     var draft by remember(draftKey) { mutableStateOf(savedDrafts[draftKey].orEmpty()) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var selectingMessageId by remember(composeMode, chatPeer, composeMatchedPeer) { mutableStateOf<Long?>(null) }

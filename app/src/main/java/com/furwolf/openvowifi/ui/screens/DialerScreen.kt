@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,12 +77,16 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.furwolf.openvowifi.data.CallLogEntity
 import com.furwolf.openvowifi.data.CallLogRepository
 import com.furwolf.openvowifi.ui.components.LiquidDockBottomClearance
@@ -120,11 +128,12 @@ fun DialerScreen(
     onCollapseDialpad: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onPlaceCall: (String) -> Unit,
+    onSendSmsToPeer: (String) -> Unit = {},
+    onCopyText: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onDeleteCallLog: (Long) -> Unit,
     onClearCallLogs: () -> Unit
 ) {
     val glass = LiquidGlassTheme.colors
-    var pendingDelete by remember { mutableStateOf<CallLogEntity?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
@@ -292,51 +301,11 @@ fun DialerScreen(
                     CallLogGlassCard(
                         item = item,
                         onClick = { onFillNumberAndOpenDialpad(item.peer.replace(Regex("\\s+"), "")) },
-                        onLongClick = { pendingDelete = item },
+                        onSendSms = { onSendSmsToPeer(item.peer) },
+                        onCopyNumber = { onCopyText("号码", item.peer, true) },
+                        onDelete = { onDeleteCallLog(item.id) },
                         onCallBack = { onPlaceCall(item.peer) }
                     )
-                }
-            }
-        }
-    }
-
-    pendingDelete?.let { target ->
-        GlassDialog(onDismissRequest = { pendingDelete = null }) {
-            Text(
-                text = "删除通话记录",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = glass.fg
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "确定删除与 ${target.peer} 的这条通话记录吗？",
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                color = glass.muted
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text("取消", color = glass.muted, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(glass.dangerFill)
-                        .clickable {
-                            onDeleteCallLog(target.id)
-                            pendingDelete = null
-                        }
-                        .padding(horizontal = 18.dp, vertical = 9.dp)
-                ) {
-                    Text("删除", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = glass.onDangerFill)
                 }
             }
         }
@@ -535,6 +504,10 @@ fun DialpadGlassSheet(
                             .height(48.dp)
                     ) {
                         Spacer(Modifier.width(40.dp))
+                        val numScrollState = rememberScrollState()
+                        LaunchedEffect(number) {
+                            numScrollState.scrollTo(numScrollState.maxValue)
+                        }
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -551,8 +524,10 @@ fun DialpadGlassSheet(
                                 color = glass.fg,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp)
+                                softWrap = false,
+                                modifier = Modifier
+                                    .horizontalScroll(numScrollState)
+                                    .padding(horizontal = 6.dp)
                             )
                         }
                         Box(
@@ -719,11 +694,15 @@ fun DialpadGlassSheet(
 private fun CallLogGlassCard(
     item: CallLogEntity,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onSendSms: () -> Unit,
+    onCopyNumber: () -> Unit,
+    onDelete: () -> Unit,
     onCallBack: () -> Unit
 ) {
     val glass = LiquidGlassTheme.colors
     val view = LocalView.current
+    val density = LocalDensity.current
+    var showMenu by remember(item.id) { mutableStateOf(false) }
     val isMissedOrFailed = item.status == CallLogRepository.STATUS_MISSED ||
         item.status == CallLogRepository.STATUS_FAILED
     val icon = when {
@@ -756,7 +735,13 @@ private fun CallLogGlassCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    showMenu = true
+                }
+            )
     ) {
         Row(
             modifier = Modifier
@@ -800,6 +785,74 @@ private fun CallLogGlassCard(
                 )
             }
 
+            // UI-020: 通话记录紧凑就近玻璃浮窗（发送短信 / 复制号码 / 删除记录）
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            showMenu = true
+                        }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "更多操作",
+                        tint = glass.muted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                if (showMenu) {
+                    val yOffPx = with(density) { 40.dp.roundToPx() }
+                    Popup(
+                        alignment = Alignment.TopEnd,
+                        offset = IntOffset(0, yOffPx),
+                        onDismissRequest = { showMenu = false },
+                        properties = PopupProperties(focusable = true)
+                    ) {
+                        GlassCard(
+                            shape = RoundedCornerShape(18.dp),
+                            containerColor = glass.glassDialog,
+                            shadowElevation = 16.dp,
+                            modifier = Modifier.width(112.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                CallLogPopoverItem(
+                                    label = "发送短信",
+                                    color = glass.fg,
+                                    onClick = {
+                                        showMenu = false
+                                        onSendSms()
+                                    }
+                                )
+                                CallLogPopoverItem(
+                                    label = "复制号码",
+                                    color = glass.fg,
+                                    onClick = {
+                                        showMenu = false
+                                        onCopyNumber()
+                                    }
+                                )
+                                CallLogPopoverItem(
+                                    label = "删除记录",
+                                    color = glass.dangerOnSoft,
+                                    onClick = {
+                                        showMenu = false
+                                        onDelete()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -819,5 +872,36 @@ private fun CallLogGlassCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun CallLogPopoverItem(
+    label: String,
+    color: Color,
+    onClick: () -> Unit
+) {
+    val glass = LiquidGlassTheme.colors
+    val view = LocalView.current
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(glass.glassInput)
+            .clickable {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
