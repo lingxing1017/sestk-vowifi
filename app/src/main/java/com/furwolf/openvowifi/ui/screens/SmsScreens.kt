@@ -115,6 +115,8 @@ import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import com.furwolf.openvowifi.ui.theme.rememberSheetDragDismissState
+import com.furwolf.openvowifi.ui.theme.sheetDragHandle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.Locale
@@ -577,7 +579,7 @@ fun SmsFloatingSheet(
     }
     var recipientInput by rememberSaveable(composeMode, composeInitialRecipient) { mutableStateOf(composeInitialRecipient) }
     var draft by remember(draftKey) { mutableStateOf(savedDrafts[draftKey].orEmpty()) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val dragState = rememberSheetDragDismissState(onDismiss = onDismiss)
     var selectingMessageId by remember(composeMode, chatPeer, composeMatchedPeer) { mutableStateOf<Long?>(null) }
 
     BackHandler(enabled = selectingMessageId != null) {
@@ -588,7 +590,7 @@ fun SmsFloatingSheet(
     val draftFocus = remember { FocusRequester() }
 
     LaunchedEffect(composeMode) {
-        dragOffsetY = 0f
+        dragState.resetImmediate()
         if (composeMode) {
             onLookupComposeRecipient(recipientInput)
             runCatching { recipientFocus.requestFocus() }
@@ -681,30 +683,15 @@ fun SmsFloatingSheet(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                translationY = dragOffsetY.coerceAtLeast(0f)
+                translationY = dragState.offsetYPx
             }
     ) {
-        // 顶部拖拽把手（点按或下滑收起面板）
+        // 顶部拖拽把手（UI-018: 56dp 跟手下拉 + 弹簧回弹）
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onVerticalDrag = { _, dragAmount ->
-                            dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
-                        },
-                        onDragEnd = {
-                            if (dragOffsetY > 120f) {
-                                dragOffsetY = 0f
-                                onDismiss()
-                            } else {
-                                dragOffsetY = 0f
-                            }
-                        },
-                        onDragCancel = { dragOffsetY = 0f }
-                    )
-                }
+                .sheetDragHandle(dragState)
                 .clickable(onClick = onDismiss)
                 .padding(top = 10.dp, bottom = 8.dp)
         ) {

@@ -95,6 +95,8 @@ import com.furwolf.openvowifi.ui.theme.GlassCard
 import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import com.furwolf.openvowifi.ui.theme.rememberSheetDragDismissState
+import com.furwolf.openvowifi.ui.theme.sheetDragHandle
 import java.util.Locale
 import kotlin.math.abs
 
@@ -367,13 +369,20 @@ fun DialpadGlassSheet(
     onCollapse: () -> Unit,
     onPlaceCall: () -> Unit,
     onShowNotice: (String) -> Unit = {},
+    onDragOffsetPxChanged: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val glass = LiquidGlassTheme.colors
     val context = LocalContext.current
     val view = LocalView.current
 
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val dragState = rememberSheetDragDismissState(onDismiss = onCollapse)
+    LaunchedEffect(dragState.offsetYPx) {
+        onDragOffsetPxChanged(dragState.offsetYPx)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onDragOffsetPxChanged(0f) }
+    }
 
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -447,7 +456,7 @@ fun DialpadGlassSheet(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                translationY = dragOffsetY.coerceAtLeast(0f)
+                translationY = dragState.offsetYPx
             }
     ) {
         Column(
@@ -457,27 +466,12 @@ fun DialpadGlassSheet(
                 .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 21.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 顶部收起把手（支持点击或下滑收起）
+            // 顶部收起把手（UI-018: 56dp 跟手下拉 + 弹簧回弹，并与右下 ⌄ 圆钮同步）
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onVerticalDrag = { _, dragAmount ->
-                                dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
-                            },
-                            onDragEnd = {
-                                if (dragOffsetY > 90f) {
-                                    dragOffsetY = 0f
-                                    onCollapse()
-                                } else {
-                                    dragOffsetY = 0f
-                                }
-                            },
-                            onDragCancel = { dragOffsetY = 0f }
-                        )
-                    }
+                    .sheetDragHandle(dragState)
                     .clickable(onClick = onCollapse)
                     .padding(vertical = 6.dp)
             ) {

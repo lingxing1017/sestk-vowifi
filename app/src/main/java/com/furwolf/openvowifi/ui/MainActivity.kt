@@ -554,14 +554,8 @@ class MainActivity : ComponentActivity(), VoWiFiForegroundService.Listener {
                     uiState.activeCall?.state != ImsSipClient.CallState.IDLE &&
                     !uiState.callMinimized
 
-                val hasSmsSheet = uiState.currentTab == 0 && (uiState.activeChatPeer != null || uiState.smsComposeOpen)
-
-                BackHandler(enabled = hasVisibleCall || hasSmsSheet) {
-                    if (hasVisibleCall) {
-                        actions.onMinimizeCall(true)
-                    } else {
-                        actions.onCloseChat()
-                    }
+                BackHandler(enabled = hasVisibleCall) {
+                    actions.onMinimizeCall(true)
                 }
 
                 OpenVoWiFiApp(state = uiState, actions = actions)

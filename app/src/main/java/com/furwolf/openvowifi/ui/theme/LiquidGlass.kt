@@ -7,11 +7,14 @@ import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -32,6 +35,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.furwolf.openvowifi.service.VoWiFiForegroundService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -515,6 +522,66 @@ fun LiquidGlassBackdrop(
         }
     }
 }
+
+/**
+ * UI-018: 统一 56dp 下拉收起 + 未达阈值弹簧回弹手势状态（供短信面板、日志抽屉与拨号盘共用）。
+ */
+@Stable
+class SheetDragDismissState(
+    private val thresholdPx: Float,
+    private val scope: CoroutineScope,
+    private val onDismiss: () -> Unit
+) {
+    private val animatable = Animatable(0f)
+    val offsetYPx: Float get() = animatable.value
+
+    fun dragBy(deltaY: Float) {
+        val next = (animatable.value + deltaY).coerceAtLeast(0f)
+        scope.launch { animatable.snapTo(next) }
+    }
+
+    fun endDrag() {
+        if (animatable.value >= thresholdPx) {
+            scope.launch { animatable.snapTo(0f) }
+            onDismiss()
+        } else {
+            cancelDrag()
+        }
+    }
+
+    fun cancelDrag() {
+        scope.launch {
+            animatable.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 480f))
+        }
+    }
+
+    fun resetImmediate() {
+        scope.launch { animatable.snapTo(0f) }
+    }
+}
+
+@Composable
+fun rememberSheetDragDismissState(
+    dismissThreshold: Dp = 56.dp,
+    onDismiss: () -> Unit
+): SheetDragDismissState {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    val thresholdPx = with(density) { dismissThreshold.toPx() }
+    return remember(thresholdPx, scope) {
+        SheetDragDismissState(thresholdPx, scope) { latestDismiss() }
+    }
+}
+
+fun Modifier.sheetDragHandle(state: SheetDragDismissState): Modifier =
+    this.pointerInput(state) {
+        detectVerticalDragGestures(
+            onVerticalDrag = { _, dragAmount -> state.dragBy(dragAmount) },
+            onDragEnd = { state.endDrag() },
+            onDragCancel = { state.cancelDrag() }
+        )
+    }
 
 /**
  * UI-001: 拦截同级底层页面的命中测试（与 Material3 Surface 一致），防止浮层（通话浮层/上浮面板/拨号盘）

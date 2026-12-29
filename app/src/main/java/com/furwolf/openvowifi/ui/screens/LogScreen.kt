@@ -66,6 +66,8 @@ import com.furwolf.openvowifi.ui.theme.GlassDialog
 import com.furwolf.openvowifi.ui.theme.GlassPill
 import com.furwolf.openvowifi.ui.theme.GlassSheet
 import com.furwolf.openvowifi.ui.theme.LiquidGlassTheme
+import com.furwolf.openvowifi.ui.theme.rememberSheetDragDismissState
+import com.furwolf.openvowifi.ui.theme.sheetDragHandle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -94,7 +96,7 @@ fun LogGlassSheet(
 
     var autoScroll by remember { mutableStateOf(true) }
     var userScrolledDown by remember { mutableStateOf(false) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val dragState = rememberSheetDragDismissState(onDismiss = onDismiss)
     var showClearConfirm by remember { mutableStateOf(false) }
     var copyTick by remember { mutableIntStateOf(0) }
     var copiedFlash by remember { mutableStateOf(false) }
@@ -150,30 +152,15 @@ fun LogGlassSheet(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                translationY = dragOffsetY.coerceAtLeast(0f)
+                translationY = dragState.offsetYPx
             }
     ) {
-        // 顶部拖拽把手
+        // 顶部拖拽把手（UI-018: 56dp 跟手下拉 + 弹簧回弹）
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onVerticalDrag = { _, dragAmount ->
-                            dragOffsetY = (dragOffsetY + dragAmount).coerceAtLeast(0f)
-                        },
-                        onDragEnd = {
-                            if (dragOffsetY > 120f) {
-                                dragOffsetY = 0f
-                                onDismiss()
-                            } else {
-                                dragOffsetY = 0f
-                            }
-                        },
-                        onDragCancel = { dragOffsetY = 0f }
-                    )
-                }
+                .sheetDragHandle(dragState)
                 .clickable(onClick = onDismiss)
                 .padding(top = 10.dp, bottom = 6.dp)
         ) {

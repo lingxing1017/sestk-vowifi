@@ -2,6 +2,7 @@ package com.furwolf.openvowifi.ui.screens
 
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
@@ -64,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +112,7 @@ import com.furwolf.openvowifi.ui.theme.LocalGlassBackdrop
 import com.furwolf.openvowifi.ui.theme.blockUnderlyingTouches
 import com.furwolf.openvowifi.ui.theme.glassBackdropSource
 import com.furwolf.openvowifi.ui.theme.rememberGlassBackdropState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -250,6 +253,8 @@ fun OpenVoWiFiApp(
     var errorBannerAcked by remember { mutableStateOf(false) }
     var dockScrubbing by remember { mutableStateOf(false) }
     var dockCentered by rememberSaveable { mutableStateOf(currentTab == 2) }
+    var dialpadDragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(currentTab, dockScrubbing) {
         if (currentTab != 1 && dialpadOpen) actions.onSetDialpadOpen(false)
@@ -286,13 +291,29 @@ fun OpenVoWiFiApp(
     val showMiniCallBanner = hasActiveCall && state.callMinimized
     val showFullCallOverlay = hasActiveCall && !state.callMinimized
 
-    BackHandler(enabled = !showFullCallOverlay && (statusPopoverOpen || state.logSheetOpen || showDialpadSheet)) {
-        when {
-            statusPopoverOpen -> statusPopoverOpen = false
-            state.logSheetOpen -> actions.onCloseLogSheet()
-            showDialpadSheet -> actions.onSetDialpadOpen(false)
+    BackHandler(enabled = !showFullCallOverlay && statusPopoverOpen) {
+        statusPopoverOpen = false
+    }
+
+    // UI-021: Android 14+ 预测性返回手势支持（短信面板 / 日志抽屉 / 拨号盘跟手预览位移）
+    val sheetBackEnabled = !showFullCallOverlay && !statusPopoverOpen &&
+        (state.logSheetOpen || smsSheetVisible || showDialpadSheet)
+    PredictiveBackHandler(enabled = sheetBackEnabled) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                predictiveBackProgress = backEvent.progress.coerceIn(0f, 1f)
+            }
+            predictiveBackProgress = 0f
+            when {
+                state.logSheetOpen -> actions.onCloseLogSheet()
+                smsSheetVisible -> actions.onCloseChat()
+                showDialpadSheet -> actions.onSetDialpadOpen(false)
+            }
+        } catch (_: CancellationException) {
+            predictiveBackProgress = 0f
         }
     }
+    val predictiveShiftPx = with(density) { (predictiveBackProgress * 72f).dp.toPx() }
 
     // 精确测量顶部栏（状态栏 + 迷你通话条 + 大标题与状态胶囊）高度，用于浮窗和上浮面板对齐
     var topHeaderHeightPx by remember { mutableIntStateOf(0) }
@@ -505,9 +526,15 @@ fun OpenVoWiFiApp(
                     onNumberChange = actions::onUpdateDialNumber,
                     onCollapse = { actions.onSetDialpadOpen(false) },
                     onShowNotice = actions::onShowNotice,
+                    onDragOffsetPxChanged = { dialpadDragOffsetPx = it },
                     onPlaceCall = {
                         if (dialNumber.isNotBlank()) {
                             actions.onPlaceCall(dialNumber)
+                        }
+                    },
+                    modifier = Modifier.graphicsLayer {
+                        if (showDialpadSheet && !state.logSheetOpen && !smsSheetVisible) {
+                            translationY = predictiveShiftPx
                         }
                     }
                 )
@@ -555,6 +582,11 @@ fun OpenVoWiFiApp(
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
                     .padding(end = fabEndPad, bottom = fabBottomPad)
+                    .graphicsLayer {
+                        if (showDialpadSheet) {
+                            translationY = dialpadDragOffsetPx + predictiveShiftPx
+                        }
+                    }
             )
 
             // 悬浮层 4：短信新建与已有对话统一底部上浮液态玻璃面板
@@ -590,7 +622,12 @@ fun OpenVoWiFiApp(
                     onResendSms = actions::onResendSms,
                     onCallPeer = actions::onPlaceCall,
                     onCopyText = actions::onCopyText,
-                    onShowNotice = actions::onShowNotice
+                    onShowNotice = actions::onShowNotice,
+                    modifier = Modifier.graphicsLayer {
+                        if (smsSheetVisible && !state.logSheetOpen) {
+                            translationY = predictiveShiftPx
+                        }
+                    }
                 )
             }
 
@@ -613,6 +650,11 @@ fun OpenVoWiFiApp(
                     },
                     onCopyLine = { line ->
                         actions.onCopyText("日志行", line, showBanner = true)
+                    },
+                    modifier = Modifier.graphicsLayer {
+                        if (state.logSheetOpen) {
+                            translationY = predictiveShiftPx
+                        }
                     }
                 )
             }
